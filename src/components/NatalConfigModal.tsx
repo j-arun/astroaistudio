@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Cpu, Globe, RefreshCw, Trash2, X, Zap } from 'lucide-react';
+import { CheckCircle2, Cpu, Globe, Plus, RefreshCw, Trash2, UserPlus, Users, X, Zap } from 'lucide-react';
 import { AstroProfile, LlmProvider, StudioApiConfig } from '../types/astro';
 import { isValidPersonId } from '../data/sampleProfiles';
 
@@ -7,6 +7,7 @@ interface NatalConfigModalProps {
   isOpen: boolean;
   mode: 'edit' | 'create';
   profile?: AstroProfile;
+  profiles?: AstroProfile[];
   apiConfig: StudioApiConfig;
   onClose: () => void;
   onSave: (profile: AstroProfile, nextApiConfig: StudioApiConfig) => void;
@@ -24,6 +25,7 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
   isOpen,
   mode,
   profile,
+  profiles = [],
   apiConfig,
   onClose,
   onSave,
@@ -31,6 +33,9 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
   onDelete,
 }) => {
   const [activeTab, setActiveTab] = useState<'profile' | 'llm'>('profile');
+
+  const initialEditingId = mode === 'edit' && profile ? profile.id : null;
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(initialEditingId);
 
   const [personId, setPersonId] = useState(
     mode === 'edit' && profile ? profile.personId : ''
@@ -224,12 +229,45 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const allProfiles: AstroProfile[] =
+    profiles.length > 0 ? profiles : profile ? [profile] : [];
+
+  const editingProfile =
+    allProfiles.find((p) => p.id === editingProfileId) ||
+    (editingProfileId && profile?.id === editingProfileId ? profile : undefined);
+
+  const handleLoadProfileIntoForm = (target: AstroProfile) => {
+    setEditingProfileId(target.id);
+    setPersonId(target.personId);
+    setName(target.name);
+    setRoleLabel(target.roleLabel || '');
+    setNatalDump(target.natalDump);
+    setFetchError(null);
+    setFetchStatus(null);
+  };
+
+  const handleStartNewProfileForm = () => {
+    setEditingProfileId(null);
+    setPersonId('');
+    setName('');
+    setRoleLabel('');
+    setNatalDump('');
+    setFetchError(null);
+    setFetchStatus(null);
+  };
+
+  const saveProfileRecord = (forceCreateNew: boolean) => {
     const nextConfig = buildNextConfig();
 
     // If user is on the LLM Adapters tab and hasn't filled profile fields yet during create, save LLM config cleanly
-    if (activeTab === 'llm' && !trimmedPersonId && !name.trim() && !natalDump.trim() && onSaveConfigOnly) {
+    if (
+      activeTab === 'llm' &&
+      !editingProfileId &&
+      !trimmedPersonId &&
+      !name.trim() &&
+      !natalDump.trim() &&
+      onSaveConfigOnly
+    ) {
       onSaveConfigOnly(nextConfig);
       onClose();
       return;
@@ -256,9 +294,14 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
       return;
     }
 
+    const nextId =
+      !forceCreateNew && editingProfileId
+        ? editingProfileId
+        : `profile-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
     onSave(
       {
-        id: mode === 'edit' && profile ? profile.id : `profile-${Date.now()}`,
+        id: nextId,
         personId: trimmedPersonId,
         name: name.trim(),
         roleLabel: roleLabel.trim() || 'Chart Profile',
@@ -270,9 +313,14 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
     onClose();
   };
 
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    saveProfileRecord(false);
+  };
+
   const handleDeleteClick = () => {
-    if (mode === 'edit' && profile && onDelete) {
-      onDelete(profile.id);
+    if (editingProfile && onDelete) {
+      onDelete(editingProfile.id);
       onClose();
     }
   };
@@ -284,10 +332,13 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-900/10 dark:border-white/10 bg-slate-900/[0.02] dark:bg-white/[0.025]">
           <div>
             <h2 className="text-base font-semibold text-[#111827] dark:text-[#EDEFF5]">
-              Settings · {mode === 'create' ? 'Profile, APIs & LLM' : profile?.personId || profile?.name}
+              Settings ·{' '}
+              {editingProfile
+                ? `${editingProfile.name} (${editingProfile.personId})`
+                : 'New Profile, APIs & LLM'}
             </h2>
             <p className="text-xs text-slate-600 dark:text-[#98A0B2] mt-0.5">
-              Configure session Natal Dump, REST endpoints, and choose between Gemini, Fable, or Private LLM (Ollama).
+              Manage multiple chart profiles, REST endpoints, and Gemini, Fable, or Private LLM (Ollama) adapters.
             </p>
           </div>
           <button
@@ -330,6 +381,66 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
         <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto flex-1">
           {activeTab === 'profile' ? (
             <>
+              {/* Saved Profiles Bar (Switch or Add New without Overwriting) */}
+              <div className="rounded-xl border border-slate-900/10 dark:border-white/12 bg-slate-900/[0.025] dark:bg-white/[0.03] p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs">
+                    <Users className="w-3.5 h-3.5 text-[#9A6712] dark:text-[#D4A853]" />
+                    <span className="font-semibold text-[#111827] dark:text-[#EDEFF5]">
+                      Saved Profiles ({allProfiles.length})
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                      {editingProfile
+                        ? `Editing ${editingProfile.name}`
+                        : 'Creating new profile'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleStartNewProfileForm}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors inline-flex items-center gap-1.5 ${
+                      !editingProfileId
+                        ? 'border-[#B47B1E]/60 dark:border-[#D4A853]/60 bg-[#D4A853]/18 text-[#9A6712] dark:text-[#D4A853]'
+                        : 'border-slate-900/12 dark:border-white/15 bg-white/80 dark:bg-white/[0.04] text-slate-700 dark:text-[#C8CEDB] hover:border-[#B47B1E]/50 dark:hover:border-[#D4A853]/50 hover:text-[#9A6712] dark:hover:text-[#D4A853]'
+                    }`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Add New Profile</span>
+                  </button>
+                </div>
+
+                {allProfiles.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {allProfiles.map((p) => {
+                      const isSelected = editingProfileId === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => handleLoadProfileIntoForm(p)}
+                          className={`px-3 py-1.5 rounded-lg border text-left transition-colors flex items-center gap-2 ${
+                            isSelected
+                              ? 'border-[#B47B1E]/65 dark:border-[#D4A853]/65 bg-[#D4A853]/16 text-[#111827] dark:text-[#EDEFF5]'
+                              : 'border-slate-900/10 dark:border-white/10 bg-white/75 dark:bg-white/[0.03] text-slate-700 dark:text-[#C8CEDB] hover:bg-white dark:hover:bg-white/[0.07]'
+                          }`}
+                        >
+                          <span className="text-xs font-medium truncate max-w-[140px]">
+                            {p.name}
+                          </span>
+                          <span className="text-[10px] font-mono text-[#9A6712] dark:text-[#D4A853]">
+                            {p.personId}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                    No profiles saved yet. Fill out the fields below and save to add your first profile.
+                  </p>
+                )}
+              </div>
+
               {/* Profile Metadata + up to 10-Char personId */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -762,20 +873,20 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
 
           {fetchError && <p className="text-xs text-red-600 dark:text-red-300">{fetchError}</p>}
 
-          <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-900/10 dark:border-white/10">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-900/10 dark:border-white/10">
             <div>
-              {mode === 'edit' && profile && onDelete && (
+              {editingProfile && onDelete && (
                 <button
                   type="button"
                   onClick={handleDeleteClick}
                   className="px-3.5 py-2 text-xs font-medium text-red-700 dark:text-red-300 hover:text-red-800 dark:hover:text-red-200 bg-red-50 dark:bg-red-500/10 hover:bg-red-100 dark:hover:bg-red-500/20 border border-red-300 dark:border-red-400/30 rounded-lg transition-colors flex items-center gap-1.5 backdrop-blur-md"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Profile ({profile.personId})</span>
+                  <span>Delete Profile ({editingProfile.personId})</span>
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={onClose}
@@ -783,11 +894,21 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
               >
                 Cancel
               </button>
+              {editingProfile && (
+                <button
+                  type="button"
+                  onClick={() => saveProfileRecord(true)}
+                  className="px-3.5 py-2 text-xs font-medium text-[#9A6712] dark:text-[#D4A853] bg-[#D4A853]/12 hover:bg-[#D4A853]/22 border border-[#B47B1E]/45 dark:border-[#D4A853]/45 rounded-lg transition-colors inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Save as New Profile</span>
+                </button>
+              )}
               <button
                 type="submit"
                 className="px-4 py-2 text-xs font-semibold bg-[#D4A853] hover:bg-[#DFB96B] text-[#111318] rounded-lg transition-colors shadow-[0_6px_18px_rgba(212,168,83,0.25)]"
               >
-                Save Settings
+                {editingProfile ? 'Save Settings' : 'Save New Profile'}
               </button>
             </div>
           </div>

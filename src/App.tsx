@@ -14,6 +14,7 @@ import {
   Trash2,
   Upload,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -283,6 +284,7 @@ export default function App() {
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
 
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [showAllProfiles, setShowAllProfiles] = useState(false);
   const [modalMode, setModalMode] = useState<'edit' | 'create' | null>(null);
 
   const [settingPast, setSettingPast] = useState(false);
@@ -571,7 +573,7 @@ export default function App() {
   );
 
   const profileThreads = useMemo(() => {
-    if (!activeProfile) return savedThreads;
+    if (showAllProfiles || !activeProfile) return savedThreads;
     const knownProfileIds = new Set(profiles.map((p) => p.id));
     const activePidUpper = (activeProfile.personId || '').trim().toUpperCase();
     return savedThreads.filter(
@@ -585,7 +587,7 @@ export default function App() {
         !t.profileId ||
         !knownProfileIds.has(t.profileId)
     );
-  }, [savedThreads, activeProfile, profiles]);
+  }, [savedThreads, activeProfile, profiles, showAllProfiles]);
 
   const normalThreads = useMemo(
     () => profileThreads.filter((t) => !t.isImported),
@@ -747,19 +749,27 @@ export default function App() {
   };
 
   const handleSelectProfile = (profile: AstroProfile) => {
+    setShowAllProfiles(false);
     setActiveProfileId(profile.id);
     setProfileMenuOpen(false);
     resetThreadFlow(profile);
   };
 
+  const handleSelectAllProfiles = () => {
+    setShowAllProfiles(true);
+    setProfileMenuOpen(false);
+  };
+
   const handleSaveProfileModal = (updated: AstroProfile, nextConfig: StudioApiConfig) => {
-    const exists = profiles.some((p) => p.id === updated.id);
+    const currentProfiles = profilesRef.current;
+    const exists = currentProfiles.some((p) => p.id === updated.id);
     const next = exists
-      ? profiles.map((p) => (p.id === updated.id ? updated : p))
-      : [...profiles, updated];
+      ? currentProfiles.map((p) => (p.id === updated.id ? updated : p))
+      : [...currentProfiles, updated];
     persistProfiles(next);
     persistConfig(nextConfig);
     setActiveProfileId(updated.id);
+    setShowAllProfiles(false);
     if (!exists || !activeProfile) {
       resetThreadFlow(updated);
     }
@@ -789,6 +799,12 @@ export default function App() {
 
   const handleSelectSavedThread = (thread: AstroThread) => {
     const normalized = normalizeThread(thread);
+    if (normalized.profileId) {
+      const owner = profilesRef.current.find((p) => p.id === normalized.profileId);
+      if (owner && owner.id !== activeProfileId) {
+        setActiveProfileId(owner.id);
+      }
+    }
     const hasReading =
       normalized.step === 'reading' ||
       Boolean(normalized.overallSynthesis || normalized.privateOverallSynthesis) ||
@@ -1632,14 +1648,23 @@ export default function App() {
       >
         <div className="p-3.5 space-y-3 border-b border-slate-900/10 dark:border-white/[0.09]">
           <div className="flex items-center justify-between px-1">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold tracking-tight text-[#111827] dark:text-[#EDEFF5]">
-                Astro AI Studio
-              </span>
+            <span className="text-sm font-semibold tracking-tight text-[#111827] dark:text-[#EDEFF5]">
+              Astro AI Studio
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setModalMode('create')}
+                title="Add New Profile (personId)"
+                aria-label="Add New Profile"
+                className="p-1.5 rounded-lg border border-slate-900/12 dark:border-white/15 bg-white/80 dark:bg-white/[0.05] backdrop-blur-md text-slate-700 dark:text-[#C8CEDB] hover:border-[#B47B1E]/60 dark:hover:border-[#D4A853]/70 hover:text-[#9A6712] dark:hover:text-[#D4A853] hover:bg-white dark:hover:bg-white/[0.09] transition-colors shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+              </button>
               <button
                 type="button"
                 onClick={() => setModalMode(activeProfile ? 'edit' : 'create')}
-                title="Settings (Profile, REST APIs & Gemini/Fable LLM Adapters)"
+                title="Settings (Profiles, REST APIs & Gemini/Fable LLM Adapters)"
                 aria-label="Settings"
                 className="p-1.5 rounded-lg border border-slate-900/12 dark:border-white/15 bg-white/80 dark:bg-white/[0.05] backdrop-blur-md text-[#9A6712] dark:text-[#D4A853] hover:border-[#B47B1E]/60 dark:hover:border-[#D4A853]/70 hover:bg-white dark:hover:bg-white/[0.09] transition-colors shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
               >
@@ -1659,14 +1684,18 @@ export default function App() {
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold text-[#111827] dark:text-[#EDEFF5] truncate">
-                      {activeProfile.name}
+                      {showAllProfiles ? `All Profiles (${profiles.length})` : activeProfile.name}
                     </span>
-                    <span className="text-[10px] font-mono text-[#9A6712] dark:text-[#D4A853]">
-                      {activeProfile.personId}
+                    <span className="text-[10px] font-mono text-[#9A6712] dark:text-[#D4A853] shrink-0">
+                      {showAllProfiles ? `${savedThreads.length} threads` : activeProfile.personId}
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-[#98A0B2] truncate mt-0.5">
-                    {parsedNatal?.moonSign.split('(')[0].trim()} · Natal Loaded
+                    {showAllProfiles
+                      ? `Active chart: ${activeProfile.name} (${activeProfile.personId})`
+                      : `${parsedNatal?.moonSign.split('(')[0].trim()} · ${profiles.length} ${
+                          profiles.length === 1 ? 'profile' : 'profiles'
+                        }`}
                   </div>
                 </div>
                 <ChevronDown className="w-3.5 h-3.5 text-slate-500 dark:text-[#98A0B2] shrink-0" />
@@ -1690,15 +1719,50 @@ export default function App() {
             )}
 
             {profileMenuOpen && (
-              <div className="absolute left-0 right-0 mt-1.5 z-30 bg-white/95 dark:bg-[#141925]/85 backdrop-blur-2xl border border-slate-900/12 dark:border-white/15 rounded-xl overflow-hidden shadow-[0_20px_50px_rgba(15,23,42,0.14)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_20px_50px_rgba(0,0,0,0.55)]">
-                <div className="py-1 max-h-56 overflow-y-auto">
+              <div className="absolute left-0 right-0 mt-1.5 z-30 bg-white/95 dark:bg-[#141925]/90 backdrop-blur-2xl border border-slate-900/12 dark:border-white/15 rounded-xl overflow-hidden shadow-[0_20px_50px_rgba(15,23,42,0.14)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_20px_50px_rgba(0,0,0,0.55)]">
+                {profiles.length > 1 && (
+                  <div className="p-1 border-b border-slate-900/10 dark:border-white/10">
+                    <button
+                      type="button"
+                      onClick={handleSelectAllProfiles}
+                      className={`w-full text-left px-2.5 py-2 rounded-lg text-xs transition-colors flex items-center justify-between gap-2 ${
+                        showAllProfiles
+                          ? 'bg-[#D4A853]/18 text-[#9A6712] dark:bg-[#D4A853]/15 dark:text-[#D4A853]'
+                          : 'text-slate-800 hover:bg-slate-900/[0.05] dark:text-[#EDEFF5] dark:hover:bg-white/[0.07]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Users className="w-3.5 h-3.5 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">
+                            All Profiles ({profiles.length})
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-[#98A0B2] truncate">
+                            Show threads across every saved profile
+                          </div>
+                        </div>
+                      </div>
+                      {showAllProfiles && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  </div>
+                )}
+
+                <div className="py-1 max-h-64 overflow-y-auto">
                   {profiles.map((p) => {
                     const pParsed = parseNatalDump(p.natalDump, p.name);
+                    const pThreadCount = savedThreads.filter(
+                      (t) =>
+                        t.profileId === p.id ||
+                        (p.personId &&
+                          t.personId &&
+                          t.personId.trim().toUpperCase() === p.personId.trim().toUpperCase())
+                    ).length;
+                    const isSelectedProfile = !showAllProfiles && p.id === activeProfile?.id;
                     return (
                       <div
                         key={p.id}
                         className={`flex items-center justify-between px-2.5 py-2 text-xs transition-colors ${
-                          p.id === activeProfile?.id
+                          isSelectedProfile
                             ? 'bg-[#D4A853]/18 text-[#9A6712] dark:bg-[#D4A853]/15 dark:text-[#D4A853]'
                             : 'text-slate-800 hover:bg-slate-900/[0.05] dark:text-[#EDEFF5] dark:hover:bg-white/[0.07]'
                         }`}
@@ -1706,7 +1770,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => handleSelectProfile(p)}
-                          className="flex-1 min-w-0 text-left flex items-center justify-between gap-2 pr-2"
+                          className="flex-1 min-w-0 text-left flex items-center justify-between gap-2 pr-1.5"
                         >
                           <div className="min-w-0">
                             <div className="font-medium truncate">
@@ -1716,12 +1780,26 @@ export default function App() {
                               </span>
                             </div>
                             <div className="text-[10px] text-slate-500 dark:text-[#98A0B2] truncate">
-                              {pParsed.moonSign.split('(')[0].trim()} · {p.roleLabel}
+                              {pParsed.moonSign.split('(')[0].trim()} · {pThreadCount}{' '}
+                              {pThreadCount === 1 ? 'thread' : 'threads'}
                             </div>
                           </div>
-                          {p.id === activeProfile?.id && (
+                          {isSelectedProfile && (
                             <Check className="w-3.5 h-3.5 shrink-0" />
                           )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveProfileId(p.id);
+                            setProfileMenuOpen(false);
+                            setModalMode('edit');
+                          }}
+                          title={`Edit ${p.name} (${p.personId})`}
+                          className="p-1 text-slate-400 hover:text-[#9A6712] dark:text-[#7D8596] dark:hover:text-[#D4A853] rounded transition-colors shrink-0"
+                        >
+                          <Pencil className="w-3 h-3" />
                         </button>
                         <button
                           type="button"
@@ -1748,7 +1826,7 @@ export default function App() {
                       }}
                       className="w-full text-left px-2.5 py-1.5 text-xs text-slate-700 hover:text-slate-900 hover:bg-slate-900/[0.05] dark:text-[#C8CEDB] dark:hover:text-[#EDEFF5] dark:hover:bg-white/[0.07] rounded-lg transition-colors"
                     >
-                      Settings (Natal, REST &amp; LLM)
+                      Settings (Profiles, REST &amp; LLM)
                     </button>
                   )}
                   <button
@@ -1784,8 +1862,10 @@ export default function App() {
                   value={activeProfile.personId}
                   onChange={(e) => {
                     const nextId = e.target.value.toUpperCase();
-                    const updatedProfiles = profiles.map((p) =>
-                      p.id === activeProfile.id ? { ...p, personId: nextId } : p
+                    const updatedProfiles = profilesRef.current.map((p) =>
+                      p.id === activeProfile.id
+                        ? { ...p, personId: nextId, updatedAt: new Date().toISOString() }
+                        : p
                     );
                     persistProfiles(updatedProfiles);
                   }}
@@ -1953,6 +2033,12 @@ export default function App() {
                       <span>{dateStr}</span>
                       <span>·</span>
                       <span>{timeStr}</span>
+                      {showAllProfiles && t.personId && (
+                        <>
+                          <span>·</span>
+                          <span className="text-[#9A6712] dark:text-[#D4A853]/90">{t.personId}</span>
+                        </>
+                      )}
                       <span>·</span>
                       <span className="text-[#9A6712] dark:text-[#D4A853]/85">
                         {t.cards.length} {t.cards.length === 1 ? 'card' : 'cards'}
@@ -2107,6 +2193,12 @@ export default function App() {
                       <span>{dateStr}</span>
                       <span>·</span>
                       <span>{timeStr}</span>
+                      {showAllProfiles && t.personId && (
+                        <>
+                          <span>·</span>
+                          <span className="text-[#9A6712] dark:text-[#D4A853]/90">{t.personId}</span>
+                        </>
+                      )}
                       <span>·</span>
                       <span className="text-[#9A6712] dark:text-[#D4A853]/85">{sourceName}</span>
                       {t.importFormat && (
@@ -2800,6 +2892,7 @@ export default function App() {
           isOpen={Boolean(modalMode)}
           mode={modalMode}
           profile={activeProfile || undefined}
+          profiles={profiles}
           apiConfig={apiConfig}
           onClose={() => setModalMode(null)}
           onSave={handleSaveProfileModal}
