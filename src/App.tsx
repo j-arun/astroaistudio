@@ -946,7 +946,7 @@ export default function App() {
     if (apiConfig.baseApiUrl.trim()) {
       const personId = (activeProfile.personId || '').trim().toUpperCase();
       if (!isValidPersonId(personId)) {
-        setTimelineError('Profile ID (personId) must be 5 to 7 alphanumeric characters.');
+        setTimelineError('Profile ID (personId) is required.');
         return;
       }
 
@@ -1392,7 +1392,7 @@ export default function App() {
     if (apiConfig.baseApiUrl.trim()) {
       const personId = (activeProfile.personId || '').trim().toUpperCase();
       if (!isValidPersonId(personId)) {
-        setFollowUpWindowError('Profile ID (personId) must be 5 to 7 alphanumeric characters.');
+        setFollowUpWindowError('Profile ID (personId) is required.');
         return false;
       }
 
@@ -1780,7 +1780,7 @@ export default function App() {
                 <input
                   id="sidebar-person-id"
                   type="text"
-                  maxLength={7}
+                  maxLength={10}
                   value={activeProfile.personId}
                   onChange={(e) => {
                     const nextId = e.target.value.toUpperCase();
@@ -1789,8 +1789,8 @@ export default function App() {
                     );
                     persistProfiles(updatedProfiles);
                   }}
-                  placeholder="001ME"
-                  className={`w-20 text-right bg-transparent text-xs font-mono tracking-wider outline-none ${
+                  placeholder="NV1-QKP"
+                  className={`w-28 text-right bg-transparent text-xs font-mono tracking-wider outline-none ${
                     isValidPersonId(activeProfile.personId)
                       ? 'text-[#9A6712] dark:text-[#D4A853]'
                       : 'text-red-600 dark:text-red-400'
@@ -2280,7 +2280,7 @@ export default function App() {
                   Set Up Your Profile (personId) &amp; Natal Dump
                 </h1>
                 <p className="text-sm text-slate-600 dark:text-[#98A0B2] max-w-lg mx-auto leading-relaxed">
-                  Enter your 5–7 character <span className="font-mono text-[#9A6712] dark:text-[#D4A853]">personId</span> (e.g., <span className="font-mono text-[#111827] dark:text-[#EDEFF5]">001ME</span>), configure your REST APIs and LLM Adapter (Gemini or Fable), and load your Natal Dump once for the session.
+                  Enter your <span className="font-mono text-[#9A6712] dark:text-[#D4A853]">personId</span> (up to 10 chars, e.g., <span className="font-mono text-[#111827] dark:text-[#EDEFF5]">NV1-QKP</span>), configure your REST APIs and LLM Adapter (Gemini or Fable), and load your Natal Dump once for the session.
                 </p>
                 <div className="pt-1">
                   <button

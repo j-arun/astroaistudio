@@ -112,7 +112,7 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
       return;
     }
     if (!personIdValid) {
-      setFetchError('Profile ID (personId) must be 5 to 7 alphanumeric characters (e.g., 001ME).');
+      setFetchError('Profile ID (personId) is required.');
       return;
     }
 
@@ -237,7 +237,7 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
 
     if (!personIdValid) {
       setActiveTab('profile');
-      setFetchError('Profile ID (personId) must be 5 to 7 alphanumeric characters (e.g., 001ME).');
+      setFetchError('Profile ID (personId) is required.');
       return;
     }
     if (!name.trim() || !natalDump.trim()) {
@@ -330,7 +330,7 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
         <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto flex-1">
           {activeTab === 'profile' ? (
             <>
-              {/* Profile Metadata + 5-7 Char personId */}
+              {/* Profile Metadata + up to 10-Char personId */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
@@ -342,15 +342,15 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
                         personIdValid ? 'text-[#9A6712] dark:text-[#D4A853]' : 'text-slate-500 dark:text-[#8E95A5]'
                       }`}
                     >
-                      5–7 chars
+                      max 10 chars
                     </span>
                   </div>
                   <input
                     type="text"
-                    maxLength={7}
+                    maxLength={10}
                     value={personId}
                     onChange={(e) => setPersonId(e.target.value.toUpperCase())}
-                    placeholder="e.g., 001ME"
+                    placeholder="e.g., NV1-QKP"
                     className="w-full bg-white/90 dark:bg-white/[0.045] backdrop-blur-md border border-slate-900/12 dark:border-white/12 focus:border-[#B47B1E] dark:focus:border-[#D4A853] rounded-lg px-3 py-2 text-sm font-mono tracking-wider text-[#111827] dark:text-[#EDEFF5] placeholder-slate-400 dark:placeholder-[#6B7385] outline-none transition-colors"
                   />
                 </div>

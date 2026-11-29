@@ -49,7 +49,7 @@ export interface StudioApiConfig {
 
 export interface AstroProfile {
   id: string;
-  personId: string; // 5 to 7 alphanumeric chars, e.g. 001ME
+  personId: string; // up to 10 chars (letters, numbers, -), e.g. NV1-QKP
   name: string;
   roleLabel: string;
   natalDump: string;

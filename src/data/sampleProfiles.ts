@@ -218,7 +218,7 @@ export function formatYearMonthToLongLabel(ym: string): string {
 }
 
 export function isValidPersonId(val: string): boolean {
-  return /^[A-Za-z0-9]{5,7}$/.test(val.trim());
+  return val.trim().length > 0;
 }
 
 const MONTH_NAMES = [
