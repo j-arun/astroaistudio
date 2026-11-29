@@ -5,6 +5,7 @@ import {
   GrahaTimelineData,
   ImportedReportSection,
   ImportedSourceSystem,
+  MagicCard,
   TransitWindow,
 } from '../types/astro';
 
@@ -18,6 +19,8 @@ export interface ParseImportedReportOptions {
   personId?: string;
   defaultNarrativeWindow?: TransitWindow;
   defaultFutureWindow?: TransitWindow;
+  stagedCards?: MagicCard[];
+  preferStagedContext?: boolean;
 }
 
 export interface ParsedImportedReportResult {
@@ -687,9 +690,14 @@ export function parseImportedReport(
   if (extraSections.length > 0) matchedFields.push(`${extraSections.length} Extra Sections`);
   if (grahaCandidate) matchedFields.push('2D Graha JSON');
 
+  const stagedCards =
+    options.stagedCards && options.stagedCards.length > 0 ? options.stagedCards : undefined;
+  const stagedLeadCard = stagedCards?.[0];
+
   const cleanFile = cleanFileTitle(options.fileName);
   const resolvedTitle =
     options.customTitle?.trim() ||
+    (options.preferStagedContext && stagedLeadCard?.title?.trim()) ||
     (readingJson ? asStr(readingJson.title) : '') ||
     mdTopTitle ||
     (htmlTitle && !isGenericSectionHeading(htmlTitle) ? htmlTitle : '') ||
@@ -723,8 +731,27 @@ export function parseImportedReport(
     ...(grahaCandidate ? { grahaTimeline: grahaCandidate } : {}),
   };
 
-  const inferredDomain = inferDomain(`${resolvedTitle}\n${verdictSummary}\n${planetaryTriggers}`);
+  const inferredDomain =
+    stagedLeadCard?.domain || inferDomain(`${resolvedTitle}\n${verdictSummary}\n${planetaryTriggers}`);
   const nowIso = new Date().toISOString();
+
+  const finalCards: MagicCard[] = stagedCards
+    ? stagedCards.map((c, idx) => ({
+        ...c,
+        id: c.id || `imported-card-${Date.now()}-${idx}`,
+        reading,
+      }))
+    : [
+        {
+          id: `imported-card-${Date.now()}`,
+          domain: inferredDomain,
+          title: resolvedTitle,
+          eventDate: '',
+          narrative: '',
+          question: '',
+          reading,
+        },
+      ];
 
   const thread: AstroThread = {
     id: `imported-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -747,25 +774,23 @@ export function parseImportedReport(
     primaryModel: sourceLabelMap[detectedSource],
     narrativeWindow: {
       ...defaultPast,
-      startMonth: detectedMonths.pastStart || defaultPast.startMonth,
-      endMonth: detectedMonths.pastEnd || defaultPast.endMonth,
+      startMonth: options.preferStagedContext
+        ? defaultPast.startMonth
+        : detectedMonths.pastStart || defaultPast.startMonth,
+      endMonth: options.preferStagedContext
+        ? defaultPast.endMonth
+        : detectedMonths.pastEnd || defaultPast.endMonth,
     },
     futureWindow: {
       ...defaultFuture,
-      startMonth: detectedMonths.futureStart || defaultFuture.startMonth,
-      endMonth: detectedMonths.futureEnd || defaultFuture.endMonth,
+      startMonth: options.preferStagedContext
+        ? defaultFuture.startMonth
+        : detectedMonths.futureStart || defaultFuture.startMonth,
+      endMonth: options.preferStagedContext
+        ? defaultFuture.endMonth
+        : detectedMonths.futureEnd || defaultFuture.endMonth,
     },
-    cards: [
-      {
-        id: `imported-card-${Date.now()}`,
-        domain: inferredDomain,
-        title: resolvedTitle,
-        eventDate: '',
-        narrative: '',
-        question: '',
-        reading,
-      },
-    ],
+    cards: finalCards,
     overallSynthesis,
     messages: [],
   };

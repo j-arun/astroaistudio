@@ -42,7 +42,10 @@ import {
 import { MagicCardDeck, ImportPromptCopyResult } from './components/MagicCardDeck';
 import { OpenedCardSpread } from './components/OpenedCardSpread';
 import { NatalConfigModal } from './components/NatalConfigModal';
-import { RightImportPanel } from './components/RightImportPanel';
+import {
+  ImportReportModal,
+  CopiedPromptBannerInfo,
+} from './components/ImportReportModal';
 import { buildAnalyzePromptParts } from './data/promptBuilder';
 import { buildCondensedImportPrompt } from './data/importPromptBuilder';
 import { getCardTheme } from './data/cardThemes';
@@ -128,7 +131,9 @@ function deriveThreadSubjectTitle(
 }
 
 function resolveThreadProvider(thread: AstroThread): LlmProvider | null {
-  if (thread.primaryProvider) return thread.primaryProvider;
+  if (thread.primaryProvider && thread.primaryProvider !== 'ollama') {
+    return thread.primaryProvider;
+  }
   if (thread.isImported) {
     if (thread.importedSource === 'claude') return 'fable';
     if (thread.importedSource === 'gemini') return 'gemini';
@@ -137,13 +142,15 @@ function resolveThreadProvider(thread: AstroThread): LlmProvider | null {
   const modelStr = (thread.primaryModel || '').toLowerCase();
   if (/claude|fable|anthropic|palm/.test(modelStr)) return 'fable';
   if (/gemini/.test(modelStr)) return 'gemini';
-  if (/ollama|qwen|llama|mistral|deepseek/.test(modelStr)) return 'ollama';
   for (const card of thread.cards || []) {
-    if (card.reading?.grahaTimeline?.generatedByProvider) {
-      return card.reading.grahaTimeline.generatedByProvider;
+    const p = card.reading?.grahaTimeline?.generatedByProvider;
+    if (p && p !== 'ollama') {
+      return p;
     }
   }
-  const msgProvider = (thread.messages || []).find((m) => m.provider)?.provider;
+  const msgProvider = (thread.messages || []).find(
+    (m) => m.provider && m.provider !== 'ollama'
+  )?.provider;
   if (msgProvider) return msgProvider;
   if (
     thread.step === 'reading' ||
@@ -295,8 +302,6 @@ export default function App() {
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
   const [buildingTimelineThreadId, setBuildingTimelineThreadId] = useState<string | null>(null);
   const [timelineBuildError, setTimelineBuildError] = useState<string | null>(null);
-  const [isPostingToPrivateLlm, setIsPostingToPrivateLlm] = useState(false);
-  const [privateLlmError, setPrivateLlmError] = useState<string | null>(null);
   const [isUpdatingFollowUpWindow, setIsUpdatingFollowUpWindow] = useState(false);
   const [followUpWindowError, setFollowUpWindowError] = useState<string | null>(null);
   const [isSendingChat, setIsSendingChat] = useState(false);
@@ -307,11 +312,12 @@ export default function App() {
     userMsgId: string;
   } | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
-  const [copiedCondensedPrompt, setCopiedCondensedPrompt] = useState(false);
   const [showFullPromptPreview, setShowFullPromptPreview] = useState(false);
   const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
   const [editingThreadTitle, setEditingThreadTitle] = useState('');
-  const [rightImportOpen, setRightImportOpen] = useState(true);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importPromptBanner, setImportPromptBanner] =
+    useState<CopiedPromptBannerInfo | null>(null);
   const [appTheme, setAppTheme] = useState<AppTheme>(() => {
     try {
       return localStorage.getItem(STORAGE_THEME_KEY) === 'daylight' ? 'daylight' : 'primary';
@@ -520,6 +526,9 @@ export default function App() {
 
       if (loadedConfig) {
         const normalizedConfig = { ...DEFAULT_API_CONFIG, ...loadedConfig };
+        if (normalizedConfig.llmProvider === 'ollama') {
+          normalizedConfig.llmProvider = 'gemini';
+        }
         if (
           !normalizedConfig.natalEndpointPath ||
           normalizedConfig.natalEndpointPath.trim() === '/api/natal/dump'
@@ -673,8 +682,11 @@ export default function App() {
       futureWindow: activeThread.futureWindow,
     });
     await copyPlainTextToClipboard(result.condensedPrompt);
-    setCopiedCondensedPrompt(true);
-    window.setTimeout(() => setCopiedCondensedPrompt(false), 2400);
+    setImportPromptBanner({
+      ...result,
+      suggestedTitle: activeThread.cards[0]?.title || undefined,
+    });
+    setImportModalOpen(true);
     return result;
   };
 
@@ -749,7 +761,6 @@ export default function App() {
     setTimelineError(null);
     setAnalyzeError(null);
     setTimelineBuildError(null);
-    setPrivateLlmError(null);
     setFollowUpWindowError(null);
     setChatError(null);
     setFailedChatRequest(null);
@@ -829,7 +840,6 @@ export default function App() {
     );
     setAnalyzeError(null);
     setTimelineBuildError(null);
-    setPrivateLlmError(null);
     setFollowUpWindowError(null);
     setChatError(null);
     setFailedChatRequest(null);
@@ -852,7 +862,11 @@ export default function App() {
     fileName?: string;
     preferredSource: ImportedSourceSystem | 'auto';
     customTitle?: string;
+    useStagedCardContext?: boolean;
   }) => {
+    const useStaged = Boolean(
+      params.useStagedCardContext && activeThread.cards.length > 0 && !activeThread.isImported
+    );
     const parsed = parseImportedReport(params.rawContent, {
       fileName: params.fileName,
       preferredSource: params.preferredSource,
@@ -861,15 +875,17 @@ export default function App() {
       personId: activeProfile?.personId,
       defaultNarrativeWindow: activeThread.narrativeWindow,
       defaultFutureWindow: activeThread.futureWindow,
+      stagedCards: useStaged ? activeThread.cards : undefined,
+      preferStagedContext: useStaged,
     });
 
     const saved = upsertSavedThread(parsed.thread, activeProfile);
     setActiveThread(saved);
     setPastSet(true);
     setFutureSet(true);
+    setImportPromptBanner(null);
     setAnalyzeError(null);
     setTimelineBuildError(null);
-    setPrivateLlmError(null);
     setFollowUpWindowError(null);
     setChatError(null);
     setFailedChatRequest(null);
@@ -1053,11 +1069,12 @@ export default function App() {
     setIsAnalyzing(true);
     setAnalyzeError(null);
 
+    const effectiveProvider: LlmProvider =
+      apiConfig.llmProvider === 'fable' ? 'fable' : 'gemini';
+
     const resolvedPrimaryModel =
-      apiConfig.llmProvider === 'fable'
+      effectiveProvider === 'fable'
         ? apiConfig.fableModel?.trim() || 'Fable'
-        : apiConfig.llmProvider === 'ollama'
-        ? apiConfig.ollamaModel?.trim() || 'Ollama'
         : apiConfig.geminiModel?.trim() || 'gemini-4-hydrogen';
 
     const subjectTitle = deriveThreadSubjectTitle(activeThread);
@@ -1066,7 +1083,7 @@ export default function App() {
       profileId: activeProfile.id,
       personId: activeProfile.personId,
       title: subjectTitle,
-      primaryProvider: apiConfig.llmProvider,
+      primaryProvider: effectiveProvider,
       primaryModel: resolvedPrimaryModel,
       updatedAt: new Date().toISOString(),
     };
@@ -1084,13 +1101,11 @@ export default function App() {
           cards: stagedThread.cards,
           futureWindow: stagedThread.futureWindow,
           llmConfig: {
-            llmProvider: apiConfig.llmProvider,
+            llmProvider: effectiveProvider,
             geminiModel: apiConfig.geminiModel,
             fableEndpointUrl: apiConfig.fableEndpointUrl,
             fableModel: apiConfig.fableModel,
             fableApiKey: apiConfig.fableApiKey,
-            ollamaBaseUrl: apiConfig.ollamaBaseUrl,
-            ollamaModel: apiConfig.ollamaModel,
           },
         }),
       });
@@ -1164,7 +1179,7 @@ export default function App() {
         submittedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         step: 'reading',
-        primaryProvider: apiConfig.llmProvider,
+        primaryProvider: effectiveProvider,
         primaryModel: resolvedPrimaryModel,
         cards: enrichedCards,
         overallSynthesis: data.overallSynthesis || '',
@@ -1228,7 +1243,7 @@ export default function App() {
   };
 
   // Secondary Request 2 (Same-Engine Extraction): feed Request 1 context + reasoning to the exact
-  // same engine that produced Request 1 (Gemini -> Gemini, Fable -> Fable, Ollama -> Ollama)
+  // same public engine that produced Request 1 (Gemini -> Gemini, Fable -> Fable)
   const runPrivateTimelineDecision = async (
     targetThread: AstroThread,
     targetCardId?: string,
@@ -1242,10 +1257,12 @@ export default function App() {
       return;
     }
 
+    const fallbackProvider: LlmProvider =
+      apiConfig.llmProvider === 'fable' ? 'fable' : 'gemini';
     const targetProvider: LlmProvider =
-      sourceTab === 'private'
-        ? 'ollama'
-        : targetThread.primaryProvider || apiConfig.llmProvider;
+      targetThread.primaryProvider && targetThread.primaryProvider !== 'ollama'
+        ? targetThread.primaryProvider
+        : fallbackProvider;
 
     setBuildingTimelineThreadId(targetThread.id);
     setTimelineBuildError(null);
@@ -1277,8 +1294,6 @@ export default function App() {
             fableEndpointUrl: apiConfig.fableEndpointUrl,
             fableModel: apiConfig.fableModel,
             fableApiKey: apiConfig.fableApiKey,
-            ollamaBaseUrl: apiConfig.ollamaBaseUrl,
-            ollamaModel: apiConfig.ollamaModel,
           },
         }),
       });
@@ -1313,83 +1328,6 @@ export default function App() {
     }
   };
 
-  // Post the exact same 3-fold prompt to Private LLM (Ollama) and store on a second tab
-  const handlePostToPrivateLlm = async () => {
-    if (!activeProfile || activeThread.cards.length === 0 || isPostingToPrivateLlm) {
-      return;
-    }
-    setIsPostingToPrivateLlm(true);
-    setPrivateLlmError(null);
-
-    try {
-      const res = await fetch('/api/astro/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          profileName: activeProfile.name,
-          natalDump: activeProfile.natalDump,
-          narrativeWindow: activeThread.narrativeWindow,
-          cards: activeThread.cards,
-          futureWindow: activeThread.futureWindow,
-          llmConfig: {
-            llmProvider: 'ollama',
-            ollamaBaseUrl: apiConfig.ollamaBaseUrl,
-            ollamaModel: apiConfig.ollamaModel,
-          },
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to get response from Private LLM (Ollama).');
-      }
-
-      const readingsMap = new Map<string, CardReading>();
-      if (Array.isArray(data.cardReadings)) {
-        for (const r of data.cardReadings) {
-          readingsMap.set(r.cardId, {
-            verdictSummary: r.verdictSummary,
-            planetaryTriggers: r.planetaryTriggers,
-            timingWindow: r.timingWindow,
-            guidance: r.guidance,
-          });
-        }
-      }
-
-      const updatedCards: MagicCard[] = activeThread.cards.map((c, idx) => ({
-        ...c,
-        privateReading:
-          readingsMap.get(c.id) ||
-          (idx === 0 && Array.isArray(data.cardReadings) && data.cardReadings[0]
-            ? {
-                verdictSummary: data.cardReadings[0].verdictSummary,
-                planetaryTriggers: data.cardReadings[0].planetaryTriggers,
-                timingWindow: data.cardReadings[0].timingWindow,
-                guidance: data.cardReadings[0].guidance,
-              }
-            : c.privateReading),
-      }));
-
-      const updatedThread: AstroThread = {
-        ...activeThread,
-        profileId: activeProfile.id,
-        personId: activeProfile.personId,
-        cards: updatedCards,
-        privateOverallSynthesis: data.overallSynthesis || '',
-        privateModel: apiConfig.ollamaModel || 'ollama',
-        updatedAt: new Date().toISOString(),
-      };
-
-      setActiveThread(updatedThread);
-      upsertSavedThread(updatedThread, activeProfile);
-    } catch (err: unknown) {
-      setPrivateLlmError(
-        err instanceof Error ? err.message : 'Unable to reach Private LLM (Ollama).'
-      );
-    } finally {
-      setIsPostingToPrivateLlm(false);
-    }
-  };
 
   // Change ONLY the Future Target timeline (Past Narrative remains locked) for follow-up questions
   const handleUpdateFollowUpFutureWindow = async (
@@ -1474,26 +1412,6 @@ export default function App() {
     return true;
   };
 
-  // Delete the Private LLM response from this thread (keeping the Gemini/primary reading intact)
-  const handleDeletePrivateReading = () => {
-    const cleanedCards: MagicCard[] = activeThread.cards.map((c) => {
-      const { privateReading: _removed, ...rest } = c;
-      return rest;
-    });
-
-    const updatedThread: AstroThread = {
-      ...activeThread,
-      cards: cleanedCards,
-      privateOverallSynthesis: undefined,
-      privateModel: undefined,
-      updatedAt: new Date().toISOString(),
-    };
-
-    setPrivateLlmError(null);
-    setActiveThread(updatedThread);
-    upsertSavedThread(updatedThread, activeProfile);
-  };
-
   // Persistent 3-Fold Thread Follow-Up Chat (supports both fresh send and retry with full prompt)
   const executeFollowUpChat = async (
     userMessage: string,
@@ -1506,6 +1424,9 @@ export default function App() {
     setChatError(null);
     setFailedChatRequest(null);
     setIsSendingChat(true);
+
+    const safeProvider: LlmProvider =
+      effectiveProvider === 'fable' ? 'fable' : 'gemini';
 
     try {
       const res = await fetch('/api/astro/chat', {
@@ -1520,13 +1441,11 @@ export default function App() {
           history: historyForPrompt,
           userMessage,
           llmConfig: {
-            llmProvider: effectiveProvider,
+            llmProvider: safeProvider,
             geminiModel: apiConfig.geminiModel,
             fableEndpointUrl: apiConfig.fableEndpointUrl,
             fableModel: apiConfig.fableModel,
             fableApiKey: apiConfig.fableApiKey,
-            ollamaBaseUrl: apiConfig.ollamaBaseUrl,
-            ollamaModel: apiConfig.ollamaModel,
           },
         }),
       });
@@ -1568,8 +1487,9 @@ export default function App() {
 
   const handleSendChat = async (userMessage: string, targetProvider?: LlmProvider) => {
     if (!activeProfile) return;
+    const rawProvider = targetProvider || activeThread.primaryProvider || apiConfig.llmProvider;
     const effectiveProvider: LlmProvider =
-      targetProvider || activeThread.primaryProvider || apiConfig.llmProvider;
+      rawProvider === 'fable' ? 'fable' : 'gemini';
 
     const userMsg: ThreadMessage = {
       id: `msg-${Date.now()}-u`,
@@ -1629,8 +1549,10 @@ export default function App() {
     const lastUserMsg = activeThread.messages[actualIdx];
     const historyBefore = activeThread.messages.slice(0, actualIdx);
     const displayMessages = activeThread.messages.slice(0, actualIdx + 1);
-    const effectiveProvider: LlmProvider =
+    const rawRetryProvider =
       lastUserMsg.provider || activeThread.primaryProvider || apiConfig.llmProvider;
+    const effectiveProvider: LlmProvider =
+      rawRetryProvider === 'fable' ? 'fable' : 'gemini';
 
     setActiveThread((prev) => ({
       ...prev,
@@ -2067,16 +1989,37 @@ export default function App() {
           <div className="border-t border-slate-900/10 dark:border-white/[0.08] pt-3 space-y-1">
             <div className="px-2 pb-1.5 flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-[#7D8596]">
               <span>Imported Threads</span>
-              <span className="font-mono tabular-nums">{importedThreads.length}</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImportPromptBanner(null);
+                    setImportModalOpen(true);
+                  }}
+                  title="Upload external .md or .html report"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-slate-900/12 dark:border-white/12 bg-white/75 dark:bg-white/[0.04] hover:border-[#B47B1E]/50 dark:hover:border-[#D4A853]/50 text-[10px] font-medium text-[#9A6712] dark:text-[#D4A853] transition-colors"
+                >
+                  <Upload className="w-2.5 h-2.5" />
+                  <span>Upload</span>
+                </button>
+                <span className="font-mono tabular-nums">{importedThreads.length}</span>
+              </div>
             </div>
 
             {importedThreads.length === 0 ? (
-              <div className="px-2.5 py-4 text-center border border-dashed border-slate-900/15 dark:border-white/10 bg-white/40 dark:bg-white/[0.015] rounded-xl mx-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setImportPromptBanner(null);
+                  setImportModalOpen(true);
+                }}
+                className="w-[calc(100%-0.5rem)] mx-1 px-2.5 py-4 text-center border border-dashed border-slate-900/15 dark:border-white/12 hover:border-[#B47B1E]/50 dark:hover:border-[#D4A853]/50 bg-white/40 hover:bg-white/70 dark:bg-white/[0.015] dark:hover:bg-white/[0.04] rounded-xl transition-colors"
+              >
                 <p className="text-[11px] text-slate-500 dark:text-[#7D8596] leading-relaxed">
-                  Upload third-party <span className="font-mono text-slate-700 dark:text-[#98A0B2]">.md</span> or{' '}
-                  <span className="font-mono text-slate-700 dark:text-[#98A0B2]">.html</span> files on the right panel.
+                  Use <span className="font-semibold text-[#9A6712] dark:text-[#D4A853]">Import Card</span> or click here to upload a{' '}
+                  <span className="font-mono text-slate-700 dark:text-[#98A0B2]">.md</span> report from Claude or ChatGPT.
                 </p>
-              </div>
+              </button>
             ) : (
               importedThreads.map((t) => {
                 const isSelected = activeThread.id === t.id;
@@ -2266,11 +2209,7 @@ export default function App() {
         {/* Footer: Active LLM Adapter & Natal Load */}
         <div className="px-4 py-2.5 border-t border-slate-900/10 dark:border-white/[0.09] bg-white/55 dark:bg-white/[0.02] text-[11px] text-slate-500 dark:text-[#7D8596] flex items-center justify-between gap-2">
           <span className="font-mono uppercase text-[#9A6712] dark:text-[#D4A853] truncate">
-            {apiConfig.llmProvider === 'ollama'
-              ? `Private · ${apiConfig.ollamaModel || 'Ollama'}`
-              : apiConfig.llmProvider === 'fable'
-              ? 'Fable LLM'
-              : 'Gemini LLM'}
+            {apiConfig.llmProvider === 'fable' ? 'Fable LLM' : 'Gemini LLM'}
           </span>
           <span className="font-mono tabular-nums text-slate-500 dark:text-[#98A0B2] shrink-0">
             {parsedNatal ? `${parsedNatal.tokenEstimate.toLocaleString()} tok` : '—'}
@@ -2320,19 +2259,6 @@ export default function App() {
                 <span>Delete Thread</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setRightImportOpen((v) => !v)}
-              title="Toggle right-hand MD/HTML upload panel"
-              className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors shrink-0 ${
-                rightImportOpen
-                  ? 'border-[#B47B1E]/45 bg-[#D4A853]/15 text-[#9A6712] dark:border-[#D4A853]/50 dark:bg-[#D4A853]/15 dark:text-[#D4A853]'
-                  : 'border-slate-900/12 bg-white/75 hover:bg-white text-slate-700 dark:border-white/12 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] dark:text-[#C8CEDB]'
-              }`}
-            >
-              <Upload className="w-3 h-3" />
-              <span>Upload MD</span>
-            </button>
           </div>
         </header>
 
@@ -2351,10 +2277,6 @@ export default function App() {
                   Boolean(failedChatRequest) ||
                   activeThread.messages.some((m) => m.role === 'user')
                 }
-                isPostingToPrivateLlm={isPostingToPrivateLlm}
-                privateLlmError={privateLlmError}
-                onPostToPrivateLlm={handlePostToPrivateLlm}
-                onDeletePrivateReading={handleDeletePrivateReading}
                 isUpdatingFutureWindow={isUpdatingFollowUpWindow}
                 futureWindowError={followUpWindowError}
                 onUpdateFutureWindow={handleUpdateFollowUpFutureWindow}
@@ -2733,7 +2655,7 @@ export default function App() {
                 )}
               </div>
             ) : (
-              /* COMPLETED READING: CARD SPREAD + DUAL-TAB PRIVATE LLM + FOLLOW-UP CHAT */
+              /* COMPLETED READING: CARD SPREAD + FOLLOW-UP CHAT */
               <OpenedCardSpread
                 thread={activeThread}
                 isSendingChat={isSendingChat}
@@ -2744,10 +2666,6 @@ export default function App() {
                   Boolean(failedChatRequest) ||
                   activeThread.messages.some((m) => m.role === 'user')
                 }
-                isPostingToPrivateLlm={isPostingToPrivateLlm}
-                privateLlmError={privateLlmError}
-                onPostToPrivateLlm={handlePostToPrivateLlm}
-                onDeletePrivateReading={handleDeletePrivateReading}
                 isUpdatingFutureWindow={isUpdatingFollowUpWindow}
                 futureWindowError={followUpWindowError}
                 onUpdateFutureWindow={handleUpdateFollowUpFutureWindow}
@@ -2836,30 +2754,6 @@ export default function App() {
 
                     <button
                       type="button"
-                      onClick={() => void handleCopyImportCardPrompt()}
-                      title="Copy condensed Import Card prompt (decorations stripped, all data intact) for Claude or ChatGPT"
-                      aria-label="Copy condensed Import Card prompt"
-                      className={`px-3 py-1.5 rounded-lg border backdrop-blur-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                        copiedCondensedPrompt
-                          ? 'border-emerald-500/40 bg-emerald-50 text-emerald-800 dark:border-emerald-400/50 dark:bg-emerald-500/15 dark:text-emerald-200'
-                          : 'border-slate-900/12 bg-white/80 hover:bg-white text-slate-800 dark:border-white/15 dark:bg-white/[0.045] dark:hover:bg-white/[0.09] dark:text-[#EDEFF5]'
-                      }`}
-                    >
-                      {copiedCondensedPrompt ? (
-                        <>
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Copied Import Prompt</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5 text-[#9A6712] dark:text-[#D4A853]" />
-                          <span>Copy Condensed</span>
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
                       onClick={handleCopyFullPrompt}
                       title="Copy entire constructed prompt dump to clipboard"
                       aria-label="Copy entire constructed prompt dump to clipboard"
@@ -2888,9 +2782,13 @@ export default function App() {
           )}
       </main>
 
-      <RightImportPanel
-        isOpen={rightImportOpen}
-        onClose={() => setRightImportOpen(false)}
+      <ImportReportModal
+        isOpen={importModalOpen}
+        copiedPromptInfo={importPromptBanner}
+        onClose={() => {
+          setImportModalOpen(false);
+          setImportPromptBanner(null);
+        }}
         onImportContent={handleImportReport}
       />
 

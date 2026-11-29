@@ -76,8 +76,6 @@ export const MagicCardDeck: React.FC<MagicCardDeckProps> = ({
   const [question, setQuestion] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedImportPrompt, setCopiedImportPrompt] = useState(false);
-  const [lastCondensedInfo, setLastCondensedInfo] = useState<ImportPromptCopyResult | null>(null);
-  const [showCondensedPreview, setShowCondensedPreview] = useState(false);
 
   const isMaxReached = cards.length >= MAX_MAGIC_CARDS && !editingId;
   const activeTheme = getCardTheme(domain);
@@ -196,7 +194,6 @@ export const MagicCardDeck: React.FC<MagicCardDeckProps> = ({
     if (!onCopyImportPrompt || cards.length === 0 || !isRangeValid || !isFutureValid) return;
     const result = await onCopyImportPrompt();
     if (result) {
-      setLastCondensedInfo(result);
       setCopiedImportPrompt(true);
       window.setTimeout(() => setCopiedImportPrompt(false), 2600);
     }
@@ -500,28 +497,6 @@ export const MagicCardDeck: React.FC<MagicCardDeckProps> = ({
             </button>
           </div>
         </div>
-
-        {lastCondensedInfo && cards.length > 0 && (
-          <div className="rounded-xl border border-emerald-300 dark:border-emerald-400/25 bg-emerald-50 dark:bg-emerald-500/[0.07] px-3.5 py-2.5 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="text-emerald-800 dark:text-emerald-200">
-                Condensed Import Prompt copied ({lastCondensedInfo.condensedLength.toLocaleString()} chars · {lastCondensedInfo.savedPercent}% smaller, all data preserved). Run in Claude/ChatGPT and upload the `.md` on the right.
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowCondensedPreview((v) => !v)}
-                className="font-medium text-[#9A6712] dark:text-[#D4A853] hover:underline whitespace-nowrap shrink-0"
-              >
-                {showCondensedPreview ? 'Hide Text' : 'Inspect Condensed'}
-              </button>
-            </div>
-            {showCondensedPreview && (
-              <pre className="max-h-56 overflow-y-auto rounded-lg border border-slate-900/10 dark:border-white/10 bg-slate-900/[0.04] dark:bg-black/30 p-3 text-[11px] font-mono leading-relaxed text-slate-700 dark:text-[#C8CEDB] whitespace-pre-wrap break-words select-all">
-                {lastCondensedInfo.condensedPrompt}
-              </pre>
-            )}
-          </div>
-        )}
 
         {cards.length === 0 ? (
           <div className="border border-dashed border-slate-900/15 dark:border-white/15 rounded-xl py-5 text-center bg-slate-900/[0.02] dark:bg-white/[0.02] backdrop-blur-md">

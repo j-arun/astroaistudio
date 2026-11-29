@@ -69,18 +69,14 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
   );
   const [apiBearerToken, setApiBearerToken] = useState(apiConfig.apiBearerToken || '');
 
-  // LLM Adapter state
-  const [llmProvider, setLlmProvider] = useState<LlmProvider>(apiConfig.llmProvider || 'gemini');
+  // LLM Adapter state (public LLMs only)
+  const [llmProvider, setLlmProvider] = useState<LlmProvider>(
+    apiConfig.llmProvider === 'fable' ? 'fable' : 'gemini'
+  );
   const [geminiModel, setGeminiModel] = useState(apiConfig.geminiModel || 'gemini-4-hydrogen');
   const [fableEndpointUrl, setFableEndpointUrl] = useState(apiConfig.fableEndpointUrl || '');
   const [fableModel, setFableModel] = useState(apiConfig.fableModel || '');
   const [fableApiKey, setFableApiKey] = useState(apiConfig.fableApiKey || '');
-  const [ollamaBaseUrl, setOllamaBaseUrl] = useState(
-    apiConfig.ollamaBaseUrl || 'http://localhost:11434'
-  );
-  const [ollamaModel, setOllamaModel] = useState(apiConfig.ollamaModel || 'qwen2.5:latest');
-  const [discoveredOllamaModels, setDiscoveredOllamaModels] = useState<string[]>([]);
-  const [discoveringOllama, setDiscoveringOllama] = useState(false);
 
   const [isFetchingNatal, setIsFetchingNatal] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -119,8 +115,8 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
     fableEndpointUrl: fableEndpointUrl.trim(),
     fableModel: fableModel.trim(),
     fableApiKey: fableApiKey.trim(),
-    ollamaBaseUrl: ollamaBaseUrl.trim() || 'http://localhost:11434',
-    ollamaModel: ollamaModel.trim() || 'qwen2.5:latest',
+    ollamaBaseUrl: apiConfig.ollamaBaseUrl || 'http://localhost:11434',
+    ollamaModel: apiConfig.ollamaModel || 'qwen2.5:latest',
   });
 
   const handleFetchNatalFromApi = async () => {
@@ -163,46 +159,6 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
     }
   };
 
-  const handleDiscoverOllamaModels = async () => {
-    setDiscoveringOllama(true);
-    setAdapterTestResult(null);
-    try {
-      const res = await fetch('/api/astro/ollama-models', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ollamaBaseUrl: ollamaBaseUrl.trim() || 'http://localhost:11434',
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to discover Ollama models.');
-      }
-      const list: string[] = Array.isArray(data.models) ? data.models : [];
-      setDiscoveredOllamaModels(list);
-      if (list.length > 0 && !list.includes(ollamaModel.trim())) {
-        const qwenFirst = list.find((m) => /qwen/i.test(m)) || list[0];
-        setOllamaModel(qwenFirst);
-      }
-      setAdapterTestResult({
-        ok: true,
-        provider: 'ollama',
-        message:
-          list.length > 0
-            ? `Discovered ${list.length} model(s) at ${data.baseUrl}: ${list.join(', ')}`
-            : `Connected to ${data.baseUrl}, but no models were returned by /api/tags.`,
-      });
-    } catch (err: unknown) {
-      setAdapterTestResult({
-        ok: false,
-        provider: 'ollama',
-        message: err instanceof Error ? err.message : 'Unable to discover Ollama models.',
-      });
-    } finally {
-      setDiscoveringOllama(false);
-    }
-  };
-
   const handleTestAdapter = async (target: LlmProvider) => {
     setTestingProvider(target);
     setAdapterTestResult(null);
@@ -217,8 +173,6 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
           fableEndpointUrl: fableEndpointUrl.trim(),
           fableModel: fableModel.trim(),
           fableApiKey: fableApiKey.trim(),
-          ollamaBaseUrl: ollamaBaseUrl.trim() || 'http://localhost:11434',
-          ollamaModel: ollamaModel.trim() || 'qwen2.5:latest',
         }),
       });
       const data = await res.json();
@@ -297,12 +251,7 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
     }
     if (llmProvider === 'fable' && !fableEndpointUrl.trim()) {
       setActiveTab('llm');
-      setFetchError('Enter your Fable Adapter Endpoint URL or switch to another adapter.');
-      return;
-    }
-    if (llmProvider === 'ollama' && (!ollamaBaseUrl.trim() || !ollamaModel.trim())) {
-      setActiveTab('llm');
-      setFetchError('Enter your Ollama Base URL and Model name (e.g., qwen2.5:14b).');
+      setFetchError('Enter your Fable Adapter Endpoint URL or switch to Gemini.');
       return;
     }
 
@@ -350,7 +299,7 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
                 : 'New Profile, APIs & LLM'}
             </h2>
             <p className="text-xs text-slate-600 dark:text-[#98A0B2] mt-0.5">
-              Manage multiple chart profiles, REST endpoints, and Gemini, Fable, or Private LLM (Ollama) adapters.
+              Manage multiple chart profiles, REST endpoints, and Gemini or Fable LLM adapters.
             </p>
           </div>
           <button
@@ -609,13 +558,13 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
               </div>
             </>
           ) : (
-            /* TAB 2: LLM ADAPTERS (GEMINI, FABLE & PRIVATE OLLAMA) */
+            /* TAB 2: PUBLIC LLM ADAPTERS (GEMINI & FABLE) */
             <div className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-[#98A0B2] mb-2">
-                  Select Active LLM Engine Adapter
+                  Select Active Public LLM Adapter
                 </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
                     type="button"
                     onClick={() => setLlmProvider('gemini')}
@@ -655,26 +604,6 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
                       Cloud-hosted Fable (e.g. Fable 5.2 / OpenAI-compatible endpoint).
                     </p>
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setLlmProvider('ollama')}
-                    className={`text-left rounded-xl p-4 border backdrop-blur-xl transition-all ${
-                      llmProvider === 'ollama'
-                        ? 'bg-[#D4A853]/15 border-[#B47B1E]/70 dark:border-[#D4A853]/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.6),0_6px_20px_-6px_rgba(180,123,30,0.22)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_0_24px_-6px_rgba(212,168,83,0.28)]'
-                        : 'bg-slate-900/[0.025] dark:bg-white/[0.035] border-slate-900/10 dark:border-white/10 hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.06] hover:border-slate-900/20 dark:hover:border-white/20'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-[#111827] dark:text-[#EDEFF5]">Private LLM</span>
-                      <span className="text-[10px] font-mono font-semibold text-[#9A6712] dark:text-[#D4A853]">
-                        {llmProvider === 'ollama' ? 'ACTIVE' : 'OLLAMA'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-600 dark:text-[#98A0B2] mt-1">
-                      Ollama-hosted Qwen or local model running on your laptop.
-                    </p>
-                  </button>
                 </div>
               </div>
 
@@ -707,7 +636,7 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
                     Credentials are handled automatically by the server environment.
                   </p>
                 </div>
-              ) : llmProvider === 'fable' ? (
+              ) : (
                 <div className="bg-slate-900/[0.025] dark:bg-white/[0.035] backdrop-blur-xl border border-slate-900/10 dark:border-white/12 shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] rounded-xl p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-[#111827] dark:text-[#EDEFF5]">
@@ -761,99 +690,6 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
                       />
                     </div>
                   </div>
-                </div>
-              ) : (
-                <div className="bg-slate-900/[0.025] dark:bg-white/[0.035] backdrop-blur-xl border border-slate-900/10 dark:border-white/12 shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] rounded-xl p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-[#111827] dark:text-[#EDEFF5]">
-                      Private LLM · Ollama Hosted (Qwen / Local)
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={discoveringOllama || testingProvider !== null}
-                        onClick={handleDiscoverOllamaModels}
-                        className="px-3 py-1.5 rounded-md border border-slate-900/12 dark:border-white/15 bg-white/85 dark:bg-white/[0.05] hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.1] disabled:opacity-50 text-[#111827] dark:text-[#EDEFF5] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
-                      >
-                        <RefreshCw
-                          className={`w-3.5 h-3.5 text-[#9A6712] dark:text-[#D4A853] ${
-                            discoveringOllama ? 'animate-spin' : ''
-                          }`}
-                        />
-                        <span>{discoveringOllama ? 'Discovering...' : 'Discover Models'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={testingProvider !== null || discoveringOllama}
-                        onClick={() => handleTestAdapter('ollama')}
-                        className="px-3 py-1.5 rounded-md bg-[#D4A853] hover:bg-[#DFB96B] disabled:opacity-50 text-[#111318] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-                      >
-                        <Zap
-                          className={`w-3.5 h-3.5 ${
-                            testingProvider === 'ollama' ? 'animate-pulse' : ''
-                          }`}
-                        />
-                        <span>
-                          {testingProvider === 'ollama' ? 'Testing Ollama...' : 'Test Ollama'}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 dark:text-[#98A0B2] mb-1.5">
-                        Ollama Base URL
-                      </label>
-                      <input
-                        type="url"
-                        value={ollamaBaseUrl}
-                        onChange={(e) => setOllamaBaseUrl(e.target.value)}
-                        placeholder="http://localhost:11434"
-                        className="w-full bg-white/90 dark:bg-white/[0.045] backdrop-blur-md border border-slate-900/12 dark:border-white/12 focus:border-[#B47B1E] dark:focus:border-[#D4A853] rounded-lg px-3 py-2 text-xs font-mono text-[#111827] dark:text-[#EDEFF5] placeholder-slate-400 dark:placeholder-[#6B7385] outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 dark:text-[#98A0B2] mb-1.5">
-                        Ollama Model Name (e.g., Qwen)
-                      </label>
-                      <input
-                        type="text"
-                        value={ollamaModel}
-                        onChange={(e) => setOllamaModel(e.target.value)}
-                        placeholder="e.g., qwen2.5:14b or qwen3:8b"
-                        className="w-full bg-white/90 dark:bg-white/[0.045] backdrop-blur-md border border-slate-900/12 dark:border-white/12 focus:border-[#B47B1E] dark:focus:border-[#D4A853] rounded-lg px-3 py-2 text-xs font-mono text-[#111827] dark:text-[#EDEFF5] placeholder-slate-400 dark:placeholder-[#6B7385] outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  {discoveredOllamaModels.length > 0 && (
-                    <div className="space-y-1.5">
-                      <span className="block text-[11px] font-medium text-slate-600 dark:text-[#98A0B2]">
-                        Discovered Local Models (Click to Select)
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {discoveredOllamaModels.map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => setOllamaModel(m)}
-                            className={`px-2.5 py-1 rounded-md border text-[11px] font-mono transition-colors ${
-                              ollamaModel.trim() === m
-                                ? 'border-[#B47B1E]/80 dark:border-[#D4A853]/80 bg-[#D4A853]/18 text-[#9A6712] dark:text-[#D4A853]'
-                                : 'border-slate-900/12 dark:border-white/12 bg-white/80 dark:bg-white/[0.04] text-slate-700 dark:text-[#C8CEDB] hover:border-slate-900/25 dark:hover:border-white/25 hover:text-[#111827] dark:hover:text-[#EDEFF5]'
-                            }`}
-                          >
-                            {m}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <p className="text-[11px] text-slate-600 dark:text-[#98A0B2] leading-relaxed">
-                    Use <span className="font-mono font-medium text-[#111827] dark:text-[#EDEFF5]">http://localhost:11434</span> when running locally on your laptop, or an HTTPS tunnel / Tailscale URL if connecting from a remote cloud preview.
-                  </p>
                 </div>
               )}
 
