@@ -21,6 +21,17 @@ function joinEndpoint(baseUrl: string, path: string): string {
   return cleanBase ? `${cleanBase}${cleanPath}` : '';
 }
 
+function buildNatalEndpointUrl(baseUrl: string, path: string, personId: string, encode = true): string {
+  const rawPath = (path.trim() || '/api/natal/v1/dump').replace(/\/+$/, '');
+  const normalizedPath = rawPath === '/api/natal/dump' ? '/api/natal/v1/dump' : rawPath;
+  const pidSegment = encode ? encodeURIComponent(personId) : personId;
+  const pathWithId =
+    /\{personId\}|:personId/i.test(normalizedPath)
+      ? normalizedPath.replace(/\{personId\}|:personId/gi, pidSegment)
+      : `${normalizedPath}/${pidSegment}`;
+  return joinEndpoint(baseUrl, pathWithId) || (pathWithId.startsWith('/') ? pathWithId : `/${pathWithId}`);
+}
+
 export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
   isOpen,
   mode,
@@ -49,9 +60,10 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
   );
 
   const [baseApiUrl, setBaseApiUrl] = useState(apiConfig.baseApiUrl || '');
-  const [natalEndpointPath, setNatalEndpointPath] = useState(
-    apiConfig.natalEndpointPath || '/api/natal/dump'
-  );
+  const [natalEndpointPath, setNatalEndpointPath] = useState(() => {
+    const raw = (apiConfig.natalEndpointPath || '').trim();
+    return !raw || raw === '/api/natal/dump' ? '/api/natal/v1/dump' : raw;
+  });
   const [transitEndpointPath, setTransitEndpointPath] = useState(
     apiConfig.transitEndpointPath || '/api/transit/dump'
   );
@@ -86,9 +98,12 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
   const trimmedPersonId = personId.trim().toUpperCase();
   const personIdValid = isValidPersonId(trimmedPersonId);
 
-  const resolvedNatalPreview = `${
-    joinEndpoint(baseApiUrl, natalEndpointPath) || natalEndpointPath
-  }?personId=${encodeURIComponent(trimmedPersonId || '<personId>')}`;
+  const resolvedNatalPreview = buildNatalEndpointUrl(
+    baseApiUrl,
+    natalEndpointPath,
+    trimmedPersonId || '<personId>',
+    Boolean(trimmedPersonId)
+  );
 
   const resolvedTransitPreview = `${
     joinEndpoint(baseApiUrl, transitEndpointPath) || transitEndpointPath
@@ -96,7 +111,7 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
 
   const buildNextConfig = (): StudioApiConfig => ({
     baseApiUrl: baseApiUrl.trim(),
-    natalEndpointPath: natalEndpointPath.trim() || '/api/natal/dump',
+    natalEndpointPath: natalEndpointPath.trim() || '/api/natal/v1/dump',
     transitEndpointPath: transitEndpointPath.trim() || '/api/transit/dump',
     apiBearerToken: apiBearerToken.trim(),
     llmProvider,
@@ -121,7 +136,7 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
       return;
     }
 
-    const endpointUrl = joinEndpoint(baseApiUrl, natalEndpointPath);
+    const endpointUrl = buildNatalEndpointUrl(baseApiUrl, natalEndpointPath, trimmedPersonId, true);
     setIsFetchingNatal(true);
     try {
       const res = await fetch('/api/external/fetch-dump', {
@@ -131,9 +146,6 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
           url: endpointUrl,
           method: 'GET',
           bearerToken: apiBearerToken.trim(),
-          queryParams: {
-            personId: trimmedPersonId,
-          },
         }),
       });
       const data = await res.json();
@@ -546,7 +558,7 @@ export const NatalConfigModal: React.FC<NatalConfigModalProps> = ({
                       type="text"
                       value={natalEndpointPath}
                       onChange={(e) => setNatalEndpointPath(e.target.value)}
-                      placeholder="/api/natal/dump"
+                      placeholder="/api/natal/v1/dump"
                       className="w-full bg-white/90 dark:bg-white/[0.045] backdrop-blur-md border border-slate-900/12 dark:border-white/12 focus:border-[#B47B1E] dark:focus:border-[#D4A853] rounded-lg px-3 py-1.5 text-xs font-mono text-[#111827] dark:text-[#EDEFF5] outline-none transition-colors"
                     />
                   </div>

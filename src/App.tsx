@@ -68,7 +68,7 @@ const DEFAULT_SIDEBAR_WIDTH = 272;
 
 const DEFAULT_API_CONFIG: StudioApiConfig = {
   baseApiUrl: '',
-  natalEndpointPath: '/api/natal/dump',
+  natalEndpointPath: '/api/natal/v1/dump',
   transitEndpointPath: '/api/transit/dump',
   apiBearerToken: '',
   llmProvider: 'gemini',
@@ -519,7 +519,14 @@ export default function App() {
       }
 
       if (loadedConfig) {
-        setApiConfig({ ...DEFAULT_API_CONFIG, ...loadedConfig });
+        const normalizedConfig = { ...DEFAULT_API_CONFIG, ...loadedConfig };
+        if (
+          !normalizedConfig.natalEndpointPath ||
+          normalizedConfig.natalEndpointPath.trim() === '/api/natal/dump'
+        ) {
+          normalizedConfig.natalEndpointPath = '/api/natal/v1/dump';
+        }
+        setApiConfig(normalizedConfig);
       }
       hasHydratedRef.current = true;
     };

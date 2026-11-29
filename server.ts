@@ -34,7 +34,7 @@ interface PersistedConfig {
 
 const DEFAULT_CONFIG: PersistedConfig = {
   baseApiUrl: '',
-  natalEndpointPath: '/api/natal/dump',
+  natalEndpointPath: '/api/natal/v1/dump',
   transitEndpointPath: '/api/transit/dump',
   apiBearerToken: '',
   llmProvider: 'gemini',
@@ -846,7 +846,11 @@ async function startServer() {
 
   app.get('/api/config', (_req, res) => {
     const stored = readJsonFile<Partial<PersistedConfig>>(API_CONFIG_FILE, {});
-    res.json({ config: { ...DEFAULT_CONFIG, ...stored } });
+    const merged = { ...DEFAULT_CONFIG, ...stored };
+    if (!merged.natalEndpointPath || merged.natalEndpointPath.trim() === '/api/natal/dump') {
+      merged.natalEndpointPath = '/api/natal/v1/dump';
+    }
+    res.json({ config: merged });
   });
 
   app.post('/api/config', (req, res) => {
