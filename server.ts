@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import { spawn } from 'child_process';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, Type } from '@google/genai';
 import { buildAnalyzePromptParts, stripDateOfBirth } from './src/data/promptBuilder.ts';
@@ -248,6 +249,88 @@ function extractPlainTextFromResponse(contentType: string, rawBody: string): str
     }
   }
   return rawBody;
+}
+
+interface PythonCompressOutput {
+  cleanedPrompt: string;
+  originalChars: number;
+  cleanedChars: number;
+  originalTokens: number;
+  cleanedTokens: number;
+  savedPercent: number;
+  roundTripVerified: boolean;
+  tokenizerBackend?: string;
+  removedCategories?: Array<{
+    category: string;
+    lines: number;
+    tokens: number;
+  }>;
+}
+
+async function runPythonPromptCompressor(rawPromptText: string): Promise<PythonCompressOutput> {
+  const runnerPath = path.resolve(process.cwd(), 'scripts', 'compress_addon.py');
+  if (!fs.existsSync(runnerPath)) {
+    throw new Error('Standalone Python compressor wrapper scripts/compress_addon.py not found.');
+  }
+
+  return new Promise<PythonCompressOutput>((resolve, reject) => {
+    const child = spawn('python3', [runnerPath, '-'], {
+      cwd: process.cwd(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        child.kill('SIGKILL');
+        reject(new Error('Python prompt compressor timed out after 15s.'));
+      }
+    }, 15000);
+
+    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      const stdoutStr = Buffer.concat(stdoutChunks).toString('utf-8').trim();
+      const stderrStr = Buffer.concat(stderrChunks).toString('utf-8').trim();
+      if (code !== 0) {
+        reject(new Error(stderrStr || `Python compressor exited with code ${code}`));
+        return;
+      }
+      try {
+        const parsed = JSON.parse(stdoutStr) as PythonCompressOutput;
+        if (!parsed || typeof parsed.cleanedPrompt !== 'string') {
+          throw new Error('Python compressor returned empty cleanedPrompt.');
+        }
+        resolve(parsed);
+      } catch (err) {
+        reject(
+          new Error(
+            `Failed to parse Python compressor output: ${
+              err instanceof Error ? err.message : String(err)
+            }`
+          )
+        );
+      }
+    });
+
+    child.stdin.write(rawPromptText, 'utf-8');
+    child.stdin.end();
+  });
 }
 
 function resolveFableApiKey(cfg: PersistedConfig): string {
@@ -1147,9 +1230,75 @@ async function startServer() {
     }
   });
 
-  // 3-Fold Unified Magic Card Spread Analysis (Supports Gemini & Fable Adapters)
+  // Standalone Python Prompt Compression Endpoint (used by Submit Preview & Import Card)
+  app.post('/api/astro/compress-prompt', async (req, res) => {
+    try {
+      const { rawPrompt, profileName, natalDump, narrativeWindow, cards, futureWindow } =
+        req.body || {};
+
+      let systemInstruction = '';
+      let sourceUserPrompt = typeof rawPrompt === 'string' ? rawPrompt : '';
+      let fullCombinedPrompt = sourceUserPrompt;
+
+      if (!sourceUserPrompt) {
+        if (!natalDump || !narrativeWindow || !Array.isArray(cards) || !futureWindow) {
+          res.status(400).json({ error: 'Missing prompt context or rawPrompt to compress.' });
+          return;
+        }
+        const parts = buildAnalyzePromptParts({
+          profileName,
+          natalDump,
+          narrativeWindow,
+          cards,
+          futureWindow,
+        });
+        systemInstruction = parts.systemInstruction;
+        sourceUserPrompt = parts.userPrompt;
+        fullCombinedPrompt = parts.fullCombinedPrompt;
+      }
+
+      const compressed = await runPythonPromptCompressor(sourceUserPrompt);
+      const cleanedCombinedPrompt = systemInstruction
+        ? `=== SYSTEM INSTRUCTION ===\n${systemInstruction}\n\n=== USER PROMPT (CLEANSED VIA PYTHON ADD-ON) ===\n${compressed.cleanedPrompt}`
+        : compressed.cleanedPrompt;
+
+      res.json({
+        cleanedUserPrompt: compressed.cleanedPrompt,
+        cleanedCombinedPrompt,
+        originalPrompt: fullCombinedPrompt,
+        originalUserPrompt: sourceUserPrompt,
+        stats: {
+          originalChars: compressed.originalChars,
+          sentChars: compressed.cleanedChars,
+          originalTokens: compressed.originalTokens,
+          sentTokens: compressed.cleanedTokens,
+          savedPercent: compressed.savedPercent,
+          roundTripVerified: compressed.roundTripVerified,
+          tokenizerBackend: compressed.tokenizerBackend,
+          removedCategories: compressed.removedCategories || [],
+        },
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to run Python prompt compressor script.',
+      });
+    }
+  });
+
+  // 3-Fold Unified Magic Card Spread Analysis (Supports Gemini & Fable Adapters, plus Original vs Cleansed Flow)
   app.post('/api/astro/analyze', async (req, res) => {
-    const { profileName, natalDump, narrativeWindow, cards, futureWindow, llmConfig } = req.body;
+    const {
+      profileName,
+      natalDump,
+      narrativeWindow,
+      cards,
+      futureWindow,
+      llmConfig,
+      promptMode,
+    } = req.body;
     if (!natalDump || !narrativeWindow || !Array.isArray(cards) || !futureWindow) {
       res.status(400).json({ error: 'Missing required 3-fold astrological context.' });
       return;
@@ -1162,13 +1311,64 @@ async function startServer() {
       ...(llmConfig || {}),
     };
 
-    const { systemInstruction, userPrompt: prompt } = buildAnalyzePromptParts({
+    const { systemInstruction, userPrompt: originalUserPrompt } = buildAnalyzePromptParts({
       profileName,
       natalDump,
       narrativeWindow,
       cards,
       futureWindow,
     });
+
+    const resolvedPromptMode: 'original' | 'cleansed' =
+      promptMode === 'cleansed' ? 'cleansed' : 'original';
+
+    let promptToSend = originalUserPrompt;
+    let promptStats: {
+      originalChars: number;
+      sentChars: number;
+      originalTokens: number;
+      sentTokens: number;
+      savedPercent: number;
+      roundTripVerified: boolean;
+      tokenizerBackend?: string;
+      removedCategories?: Array<{ category: string; lines: number; tokens: number }>;
+    } = {
+      originalChars: originalUserPrompt.length,
+      sentChars: originalUserPrompt.length,
+      originalTokens: Math.ceil(originalUserPrompt.length / 4),
+      sentTokens: Math.ceil(originalUserPrompt.length / 4),
+      savedPercent: 0,
+      roundTripVerified: true,
+    };
+
+    if (resolvedPromptMode === 'cleansed') {
+      try {
+        const compressed = await runPythonPromptCompressor(originalUserPrompt);
+        promptToSend = compressed.cleanedPrompt;
+        promptStats = {
+          originalChars: compressed.originalChars,
+          sentChars: compressed.cleanedChars,
+          originalTokens: compressed.originalTokens,
+          sentTokens: compressed.cleanedTokens,
+          savedPercent: compressed.savedPercent,
+          roundTripVerified: compressed.roundTripVerified,
+          tokenizerBackend: compressed.tokenizerBackend,
+          removedCategories: compressed.removedCategories || [],
+        };
+      } catch (compErr: unknown) {
+        res.status(500).json({
+          error: `Cleansed prompt script failed: ${
+            compErr instanceof Error ? compErr.message : String(compErr)
+          }`,
+        });
+        return;
+      }
+    }
+
+    const cleansedPromptPreview =
+      resolvedPromptMode === 'cleansed'
+        ? `=== SYSTEM INSTRUCTION ===\n${systemInstruction}\n\n=== USER PROMPT (CLEANSED VIA PYTHON ADD-ON) ===\n${promptToSend}`
+        : undefined;
 
     const targetProvider: 'gemini' | 'fable' | 'ollama' =
       activeCfg.llmProvider === 'fable'
@@ -1198,12 +1398,14 @@ async function startServer() {
           ? activeCfg.ollamaBaseUrl
           : undefined,
       query: {
+        promptMode: resolvedPromptMode,
+        promptStats,
         profileName: profileName || null,
         narrativePeriod: `${narrativeWindow?.startMonth} to ${narrativeWindow?.endMonth}`,
         futurePeriod: `${futureWindow?.startMonth} to ${futureWindow?.endMonth}`,
         cards,
         systemInstruction,
-        userPrompt: prompt,
+        userPrompt: promptToSend,
       },
     });
 
@@ -1307,17 +1509,23 @@ async function startServer() {
     };
 
     try {
+      const responseMeta = {
+        promptMode: resolvedPromptMode,
+        promptStats,
+        ...(cleansedPromptPreview ? { cleansedPromptPreview } : {}),
+      };
+
       if (targetProvider === 'ollama') {
         const rawOllama = await callOllamaAdapter(
           activeCfg,
           [
             { role: 'system', content: systemInstruction },
-            { role: 'user', content: prompt },
+            { role: 'user', content: promptToSend },
           ],
           true,
           logCtx
         );
-        res.json(parseOrRecoverAnalyze(rawOllama));
+        res.json({ ...parseOrRecoverAnalyze(rawOllama), ...responseMeta });
         return;
       }
 
@@ -1326,12 +1534,12 @@ async function startServer() {
           activeCfg,
           [
             { role: 'system', content: systemInstruction },
-            { role: 'user', content: prompt },
+            { role: 'user', content: promptToSend },
           ],
           true,
           logCtx
         );
-        res.json(parseOrRecoverAnalyze(rawFable));
+        res.json({ ...parseOrRecoverAnalyze(rawFable), ...responseMeta });
         return;
       }
 
@@ -1350,7 +1558,7 @@ async function startServer() {
 
       const response = await ai.models.generateContent({
         model: resolvedModel,
-        contents: prompt,
+        contents: promptToSend,
         config: {
           systemInstruction,
           responseMimeType: 'application/json',
@@ -1389,7 +1597,7 @@ async function startServer() {
       logCtx.record.status = 'received';
       flushLlmLog(logCtx);
 
-      res.json(parseOrRecoverAnalyze(raw));
+      res.json({ ...parseOrRecoverAnalyze(raw), ...responseMeta });
     } catch (err: unknown) {
       console.error('Analyze error:', err);
       const message = err instanceof Error ? err.message : 'Failed to generate astrological reading.';

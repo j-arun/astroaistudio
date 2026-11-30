@@ -5,7 +5,11 @@ import {
   BookOpen,
   Calendar,
   CalendarClock,
+  Check,
+  CheckCircle2,
   Code2,
+  Copy,
+  FileText,
   Layers,
   Plus,
   RotateCw,
@@ -33,6 +37,7 @@ import { ProviderIcon } from './ProviderIcon';
 interface OpenedCardSpreadProps {
   thread: AstroThread;
   hasActiveProfile?: boolean;
+  originalPromptText?: string;
   isSendingChat: boolean;
   chatError: string | null;
   onSendChat: (message: string, targetProvider?: LlmProvider) => void;
@@ -146,6 +151,7 @@ function renderFormattedMarkdownText(text: string): React.ReactNode {
 export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
   thread,
   hasActiveProfile = true,
+  originalPromptText,
   isSendingChat,
   chatError,
   onSendChat,
@@ -166,6 +172,11 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
   const [draftMessage, setDraftMessage] = useState('');
   const [reasoningModalOpen, setReasoningModalOpen] = useState(false);
   const [showRawImportedSource, setShowRawImportedSource] = useState(false);
+  const [showPromptNotesDrawer, setShowPromptNotesDrawer] = useState(false);
+  const [promptNotesTab, setPromptNotesTab] = useState<'cleansed' | 'original'>(
+    thread.promptMode === 'cleansed' ? 'cleansed' : 'original'
+  );
+  const [copiedPromptNote, setCopiedPromptNote] = useState(false);
 
   // Follow-up Future Timeline editor state (only Future Target period can be changed, not Past Narrative)
   const [isEditingFuture, setIsEditingFuture] = useState(false);
@@ -219,6 +230,12 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
     setSelectedIndex(0);
     setIsEditingFuture(false);
     setShowRawImportedSource(false);
+    setShowPromptNotesDrawer(false);
+    setPromptNotesTab(
+      thread.promptMode === 'cleansed' && thread.cleansedPromptPreview
+        ? 'cleansed'
+        : 'original'
+    );
     setDraftFutureStart(thread.futureWindow.startMonth);
     setDraftFutureEnd(thread.futureWindow.endMonth);
     prevThreadIdRef.current = thread.id;
@@ -397,7 +414,7 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
       )}
 
       {/* Macro Realistic Outlook Header (Unified for Normal & Imported Threads) */}
-      <div className="rounded-2xl border border-slate-900/10 dark:border-white/12 bg-white/80 dark:bg-white/[0.04] backdrop-blur-2xl shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_12px_32px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_16px_40px_rgba(0,0,0,0.34)] p-4 space-y-2">
+      <div className="rounded-2xl border border-slate-900/10 dark:border-white/12 bg-white/80 dark:bg-white/[0.04] backdrop-blur-2xl shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_12px_32px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_16px_40px_rgba(0,0,0,0.34)] p-4 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-[#8E95A5]">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <h2 className="text-sm font-semibold text-[#9A6712] dark:text-[#D4A853]">
@@ -406,6 +423,29 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
             {isImportedThread && (
               <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border border-[#B47B1E]/40 dark:border-[#D4A853]/45 bg-[#D4A853]/15 text-[#9A6712] dark:text-[#D4A853] font-semibold">
                 Imported
+              </span>
+            )}
+            {thread.promptMode === 'cleansed' ? (
+              <span
+                title="Generated using the Python deduplication add-on script"
+                className="inline-flex items-center gap-1 text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold"
+              >
+                <Sparkles className="w-2.5 h-2.5" />
+                <span>
+                  Cleansed
+                  {typeof thread.promptStats?.savedPercent === 'number' &&
+                  thread.promptStats.savedPercent > 0
+                    ? ` · -${thread.promptStats.savedPercent}%`
+                    : ''}
+                </span>
+              </span>
+            ) : (
+              <span
+                title="Generated using the original untouched (non-cleansed) prompt"
+                className="inline-flex items-center gap-1 text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border border-slate-900/15 dark:border-white/15 bg-slate-900/[0.04] dark:bg-white/[0.06] text-slate-700 dark:text-[#C8CEDB] font-semibold"
+              >
+                <FileText className="w-2.5 h-2.5" />
+                <span>Original (Non-Cleansed)</span>
               </span>
             )}
             <span aria-hidden="true">·</span>
@@ -428,19 +468,131 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
             )}
           </div>
 
-          <div
-            title={`Predicted by ${predictedModelName}`}
-            className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-600 dark:text-[#B9C0D0] whitespace-nowrap shrink-0 ml-auto"
-          >
-            <ProviderIcon
-              provider={isImportedThread ? undefined : primaryProvider}
-              importedSource={isImportedThread ? activeImportedSource : undefined}
-              model={predictedModelName}
-              className="w-3.5 h-3.5"
-            />
-            <span>{predictedModelName}</span>
+          <div className="flex items-center gap-2 ml-auto shrink-0">
+            {(thread.cleansedPromptPreview || thread.promptStats || originalPromptText) && (
+              <button
+                type="button"
+                onClick={() => setShowPromptNotesDrawer((v) => !v)}
+                className={`px-2 py-1 rounded-lg border text-[10px] font-mono transition-colors ${
+                  showPromptNotesDrawer
+                    ? 'border-[#B47B1E]/55 dark:border-[#D4A853]/55 bg-[#D4A853]/15 text-[#9A6712] dark:text-[#D4A853]'
+                    : 'border-slate-900/12 dark:border-white/12 bg-white/70 dark:bg-white/[0.04] text-slate-600 dark:text-[#B9C0D0] hover:text-[#111827] dark:hover:text-[#EDEFF5]'
+                }`}
+              >
+                {showPromptNotesDrawer ? 'Hide Prompt Notes' : 'Prompt & Clean Notes'}
+              </button>
+            )}
+            <div
+              title={`Predicted by ${predictedModelName}`}
+              className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-600 dark:text-[#B9C0D0] whitespace-nowrap shrink-0"
+            >
+              <ProviderIcon
+                provider={isImportedThread ? undefined : primaryProvider}
+                importedSource={isImportedThread ? activeImportedSource : undefined}
+                model={predictedModelName}
+                className="w-3.5 h-3.5"
+              />
+              <span>{predictedModelName}</span>
+            </div>
           </div>
         </div>
+
+        {/* Collapsible Cleansed vs Original Prompt & Deduplication Notes Drawer */}
+        {showPromptNotesDrawer &&
+          (thread.cleansedPromptPreview || thread.promptStats || originalPromptText) && (
+            <div className="rounded-xl border border-slate-900/10 dark:border-white/12 bg-slate-900/[0.025] dark:bg-black/25 p-3 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {thread.cleansedPromptPreview && (
+                    <button
+                      type="button"
+                      onClick={() => setPromptNotesTab('cleansed')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                        promptNotesTab === 'cleansed'
+                          ? 'border-emerald-500/50 bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0d1411] font-semibold'
+                          : 'border-slate-900/10 dark:border-white/12 bg-white/80 dark:bg-white/[0.04] text-slate-700 dark:text-[#C8CEDB]'
+                      }`}
+                    >
+                      Cleansed Prompt
+                    </button>
+                  )}
+                  {originalPromptText && (
+                    <button
+                      type="button"
+                      onClick={() => setPromptNotesTab('original')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                        promptNotesTab === 'original' || !thread.cleansedPromptPreview
+                          ? 'border-[#B47B1E]/50 bg-[#D4A853] text-[#111318] font-semibold'
+                          : 'border-slate-900/10 dark:border-white/12 bg-white/80 dark:bg-white/[0.04] text-slate-700 dark:text-[#C8CEDB]'
+                      }`}
+                    >
+                      Original (Non-Cleansed) Prompt
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 text-[11px] font-mono text-slate-600 dark:text-[#98A0B2]">
+                  {thread.promptStats && (
+                    <span className="tabular-nums">
+                      {thread.promptStats.sentTokens.toLocaleString()} / {thread.promptStats.originalTokens.toLocaleString()} tok
+                      {thread.promptStats.savedPercent > 0 ? ` (-${thread.promptStats.savedPercent}%)` : ''}
+                    </span>
+                  )}
+                  {thread.promptStats?.roundTripVerified && (
+                    <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>Lossless</span>
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const content =
+                        promptNotesTab === 'cleansed' && thread.cleansedPromptPreview
+                          ? thread.cleansedPromptPreview
+                          : originalPromptText || thread.cleansedPromptPreview || '';
+                      if (!content) return;
+                      void navigator.clipboard.writeText(content).then(() => {
+                        setCopiedPromptNote(true);
+                        window.setTimeout(() => setCopiedPromptNote(false), 1800);
+                      });
+                    }}
+                    className="px-2 py-0.5 rounded-md border border-slate-900/12 dark:border-white/15 bg-white/80 dark:bg-white/[0.05] text-slate-700 dark:text-[#C8CEDB] inline-flex items-center gap-1 hover:text-[#111827] dark:hover:text-[#EDEFF5]"
+                  >
+                    {copiedPromptNote ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedPromptNote ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {thread.promptStats?.removedCategories &&
+                thread.promptStats.removedCategories.length > 0 && (
+                  <div className="rounded-lg border border-emerald-500/20 bg-white/75 dark:bg-white/[0.03] px-3 py-2 space-y-1">
+                    <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-700 dark:text-emerald-300 font-semibold">
+                      Python Clean Notes (Redundancies Stripped, Zero Data Lost)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-0.5 text-[11px] font-mono text-slate-700 dark:text-[#C8CEDB]">
+                      {thread.promptStats.removedCategories.map((cat) => (
+                        <div key={cat.category} className="flex items-center justify-between gap-2">
+                          <span className="truncate">{cat.category}</span>
+                          <span className="text-emerald-700 dark:text-emerald-300 shrink-0 tabular-nums">
+                            -{cat.tokens} tok ({cat.lines} lines)
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+              {(promptNotesTab === 'cleansed' ? thread.cleansedPromptPreview : originalPromptText || thread.cleansedPromptPreview) && (
+                <pre className="max-h-56 overflow-y-auto rounded-lg border border-slate-900/10 dark:border-white/10 bg-white/90 dark:bg-black/40 p-3 text-[11px] font-mono leading-relaxed text-slate-800 dark:text-[#C8CEDB] whitespace-pre-wrap break-words select-all">
+                  {promptNotesTab === 'cleansed' && thread.cleansedPromptPreview
+                    ? thread.cleansedPromptPreview
+                    : originalPromptText || thread.cleansedPromptPreview}
+                </pre>
+              )}
+            </div>
+          )}
 
         {activeSynthesis && (
           <div className="text-xs leading-relaxed text-slate-700 dark:text-[#D8DCE6]">

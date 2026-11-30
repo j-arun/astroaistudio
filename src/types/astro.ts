@@ -155,6 +155,25 @@ export interface ImportedProviderReport {
   importedAt: string;
 }
 
+export type PromptMode = 'original' | 'cleansed';
+
+export interface PromptRemovedCategory {
+  category: string;
+  lines: number;
+  tokens: number;
+}
+
+export interface PromptCompressionStats {
+  originalChars: number;
+  sentChars: number;
+  originalTokens: number;
+  sentTokens: number;
+  savedPercent: number;
+  roundTripVerified: boolean;
+  tokenizerBackend?: string;
+  removedCategories?: PromptRemovedCategory[];
+}
+
 export interface AstroThread {
   id: string;
   profileId: string;
@@ -174,6 +193,9 @@ export interface AstroThread {
   step: ThreadStep;
   primaryProvider?: LlmProvider;
   primaryModel?: string;
+  promptMode?: PromptMode;
+  promptStats?: PromptCompressionStats;
+  cleansedPromptPreview?: string;
   narrativeWindow: TransitWindow;
   cards: MagicCard[];
   futureWindow: TransitWindow;

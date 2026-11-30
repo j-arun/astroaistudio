@@ -26,6 +26,8 @@ import {
   ImportedSourceSystem,
   LlmProvider,
   MagicCard,
+  PromptCompressionStats,
+  PromptMode,
   StudioApiConfig,
   ThreadMessage,
   TransitWindow,
@@ -47,6 +49,10 @@ import {
   ImportReportModal,
   CopiedPromptBannerInfo,
 } from './components/ImportReportModal';
+import {
+  SubmitPromptModeModal,
+  SubmitPromptPreviewData,
+} from './components/SubmitPromptModeModal';
 import { buildAnalyzePromptParts } from './data/promptBuilder';
 import { buildCondensedImportPrompt } from './data/importPromptBuilder';
 import { getCardTheme } from './data/cardThemes';
@@ -345,6 +351,12 @@ export default function App() {
   } | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [showFullPromptPreview, setShowFullPromptPreview] = useState(false);
+  const [promptInspectorTab, setPromptInspectorTab] = useState<'cleansed' | 'original'>('original');
+  const [submitModeModalOpen, setSubmitModeModalOpen] = useState(false);
+  const [submitPreviewData, setSubmitPreviewData] =
+    useState<SubmitPromptPreviewData | null>(null);
+  const [isLoadingSubmitPreview, setIsLoadingSubmitPreview] = useState(false);
+  const [submitPreviewError, setSubmitPreviewError] = useState<string | null>(null);
   const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
   const [editingThreadTitle, setEditingThreadTitle] = useState('');
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -352,6 +364,7 @@ export default function App() {
     useState<CopiedPromptBannerInfo | null>(null);
   const [importTargetThreadId, setImportTargetThreadId] = useState<string | null>(null);
   const activeImportBatchThreadRef = useRef<string | null>(null);
+  const importBannerSessionRef = useRef<number>(0);
   const [appTheme, setAppTheme] = useState<AppTheme>(() => {
     try {
       return localStorage.getItem(STORAGE_THEME_KEY) === 'daylight' ? 'daylight' : 'primary';
@@ -697,9 +710,21 @@ export default function App() {
     return copied;
   };
 
+  useEffect(() => {
+    if (activeThread.promptMode === 'cleansed' && activeThread.cleansedPromptPreview) {
+      setPromptInspectorTab('cleansed');
+    } else {
+      setPromptInspectorTab('original');
+    }
+  }, [activeThread.id, activeThread.promptMode, activeThread.cleansedPromptPreview]);
+
   const handleCopyFullPrompt = async () => {
-    if (!fullConsultingPrompt) return;
-    const copied = await copyPlainTextToClipboard(fullConsultingPrompt.fullCombinedPrompt);
+    const activeText =
+      promptInspectorTab === 'cleansed' && activeThread.cleansedPromptPreview
+        ? activeThread.cleansedPromptPreview
+        : fullConsultingPrompt?.fullCombinedPrompt || activeThread.cleansedPromptPreview;
+    if (!activeText) return;
+    const copied = await copyPlainTextToClipboard(activeText);
     if (copied) {
       setCopiedPrompt(true);
       window.setTimeout(() => setCopiedPrompt(false), 2200);
@@ -715,14 +740,76 @@ export default function App() {
       cards: activeThread.cards,
       futureWindow: activeThread.futureWindow,
     });
+    const sessionId = ++importBannerSessionRef.current;
+    const originalPrompt = fullConsultingPrompt?.fullCombinedPrompt;
+
     await copyPlainTextToClipboard(result.condensedPrompt);
     activeImportBatchThreadRef.current = null;
     setImportTargetThreadId(null);
     setImportPromptBanner({
       ...result,
+      originalPrompt,
       suggestedTitle: activeThread.cards[0]?.title || undefined,
+      isCompressingCleansed: true,
+      compressError: null,
+      activeCopyMode: 'cleansed',
     });
     setImportModalOpen(true);
+
+    try {
+      const res = await fetch('/api/astro/compress-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          profileName: activeProfile.name,
+          natalDump: activeProfile.natalDump,
+          narrativeWindow: activeThread.narrativeWindow,
+          cards: activeThread.cards,
+          futureWindow: activeThread.futureWindow,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Python cleanup script failed.');
+      }
+      if (importBannerSessionRef.current !== sessionId) return result;
+
+      const cleansedText =
+        typeof data.cleanedCombinedPrompt === 'string' && data.cleanedCombinedPrompt
+          ? data.cleanedCombinedPrompt
+          : result.condensedPrompt;
+      await copyPlainTextToClipboard(cleansedText);
+      setImportPromptBanner((prev) =>
+        prev
+          ? {
+              ...prev,
+              cleansedPrompt: cleansedText,
+              originalPrompt:
+                typeof data.originalPrompt === 'string'
+                  ? data.originalPrompt
+                  : prev.originalPrompt,
+              stats: data.stats,
+              isCompressingCleansed: false,
+              compressError: null,
+              activeCopyMode: 'cleansed',
+            }
+          : prev
+      );
+    } catch (err: unknown) {
+      if (importBannerSessionRef.current !== sessionId) return result;
+      setImportPromptBanner((prev) =>
+        prev
+          ? {
+              ...prev,
+              isCompressingCleansed: false,
+              compressError:
+                err instanceof Error ? err.message : 'Unable to run Python add-on.',
+              activeCopyMode: 'condensed',
+            }
+          : prev
+      );
+    }
+
     return result;
   };
 
@@ -906,6 +993,9 @@ export default function App() {
     preferredSource: ImportedSourceSystem | 'auto';
     customTitle?: string;
     useStagedCardContext?: boolean;
+    promptMode?: PromptMode;
+    promptStats?: PromptCompressionStats;
+    cleansedPromptPreview?: string;
   }) => {
     const targetId = activeImportBatchThreadRef.current || importTargetThreadId;
     const existingTarget = targetId
@@ -932,6 +1022,15 @@ export default function App() {
       const updatedThread: AstroThread = {
         ...existingTarget,
         importedReports: nextReports,
+        ...(params.promptMode && !existingTarget.promptMode
+          ? { promptMode: params.promptMode }
+          : {}),
+        ...(params.promptStats && !existingTarget.promptStats
+          ? { promptStats: params.promptStats }
+          : {}),
+        ...(params.cleansedPromptPreview && !existingTarget.cleansedPromptPreview
+          ? { cleansedPromptPreview: params.cleansedPromptPreview }
+          : {}),
         updatedAt: new Date().toISOString(),
       };
       const saved = upsertSavedThread(updatedThread, activeProfile);
@@ -969,7 +1068,16 @@ export default function App() {
       preferStagedContext: useStaged,
     });
 
-    const saved = upsertSavedThread(parsed.thread, activeProfile);
+    const threadWithPromptMeta: AstroThread = {
+      ...parsed.thread,
+      promptMode: params.promptMode || 'original',
+      ...(params.promptStats ? { promptStats: params.promptStats } : {}),
+      ...(params.cleansedPromptPreview
+        ? { cleansedPromptPreview: params.cleansedPromptPreview }
+        : {}),
+    };
+
+    const saved = upsertSavedThread(threadWithPromptMeta, activeProfile);
     activeImportBatchThreadRef.current = saved.id;
     setActiveThread(saved);
     setPastSet(true);
@@ -1177,11 +1285,57 @@ export default function App() {
     else setFutureSet(true);
   };
 
-  // Submit Cards -> Animate Cards while waiting for LLM (Gemini or Fable) -> Reveal Stacked Cards
-  const handleSubmitThread = async () => {
+  // Step A of Submit Card: ask user whether to send Original (Non-Cleansed) or Cleansed (Python Add-On) flow
+  const handleRequestSubmitThread = async () => {
     if (!activeProfile || !isNarrativeValid || !isFutureValid || activeThread.cards.length === 0) {
       return;
     }
+    setSubmitPreviewError(null);
+    setSubmitPreviewData(null);
+    setIsLoadingSubmitPreview(true);
+    setSubmitModeModalOpen(true);
+
+    try {
+      const res = await fetch('/api/astro/compress-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          profileName: activeProfile.name,
+          natalDump: activeProfile.natalDump,
+          narrativeWindow: activeThread.narrativeWindow,
+          cards: activeThread.cards,
+          futureWindow: activeThread.futureWindow,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to prepare cleansed prompt.');
+      }
+      setSubmitPreviewData({
+        cleanedCombinedPrompt: data.cleanedCombinedPrompt,
+        originalPrompt: data.originalPrompt,
+        stats: data.stats,
+      });
+    } catch (err: unknown) {
+      setSubmitPreviewError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to run Python cleanup script. You can still submit the Original prompt.'
+      );
+    } finally {
+      setIsLoadingSubmitPreview(false);
+    }
+  };
+
+  // Step B of Submit Card: Animate Cards while waiting for LLM -> Reveal Stacked Cards with Original vs Cleansed badge
+  const executeSubmitThread = async (
+    promptMode: PromptMode,
+    preview?: SubmitPromptPreviewData | null
+  ) => {
+    if (!activeProfile || !isNarrativeValid || !isFutureValid || activeThread.cards.length === 0) {
+      return;
+    }
+    setSubmitModeModalOpen(false);
     setIsAnalyzing(true);
     setAnalyzeError(null);
 
@@ -1201,6 +1355,11 @@ export default function App() {
       title: subjectTitle,
       primaryProvider: effectiveProvider,
       primaryModel: resolvedPrimaryModel,
+      promptMode,
+      ...(preview?.stats ? { promptStats: preview.stats } : {}),
+      ...(preview?.cleanedCombinedPrompt
+        ? { cleansedPromptPreview: preview.cleanedCombinedPrompt }
+        : {}),
       updatedAt: new Date().toISOString(),
     };
     setActiveThread(stagedThread);
@@ -1216,6 +1375,7 @@ export default function App() {
           narrativeWindow: stagedThread.narrativeWindow,
           cards: stagedThread.cards,
           futureWindow: stagedThread.futureWindow,
+          promptMode,
           llmConfig: {
             llmProvider: effectiveProvider,
             geminiModel: apiConfig.geminiModel,
@@ -1287,6 +1447,11 @@ export default function App() {
               ? stagedThread.title
               : fallbackDateTitle);
 
+      const resolvedMode: PromptMode = data.promptMode === 'cleansed' ? 'cleansed' : promptMode;
+      const resolvedStats = data.promptStats || preview?.stats;
+      const resolvedCleansedPreview =
+        data.cleansedPromptPreview || preview?.cleanedCombinedPrompt;
+
       const completedThread: AstroThread = {
         ...stagedThread,
         profileId: activeProfile.id,
@@ -1297,6 +1462,11 @@ export default function App() {
         step: 'reading',
         primaryProvider: effectiveProvider,
         primaryModel: resolvedPrimaryModel,
+        promptMode: resolvedMode,
+        ...(resolvedStats ? { promptStats: resolvedStats } : {}),
+        ...(resolvedCleansedPreview
+          ? { cleansedPromptPreview: resolvedCleansedPreview }
+          : {}),
         cards: enrichedCards,
         overallSynthesis: data.overallSynthesis || '',
       };
@@ -2101,7 +2271,7 @@ export default function App() {
                         </>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-500 dark:text-[#7D8596] mt-1">
+                    <div className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-500 dark:text-[#7D8596] mt-1 flex-wrap">
                       <span>{dateStr}</span>
                       <span>·</span>
                       <span>{timeStr}</span>
@@ -2112,14 +2282,16 @@ export default function App() {
                         </>
                       )}
                       <span>·</span>
-                      <span className="text-[#9A6712] dark:text-[#D4A853]/85">
-                        {t.cards.length} {t.cards.length === 1 ? 'card' : 'cards'}
-                      </span>
-                      {t.step === 'narrative' && (
-                        <>
-                          <span>·</span>
-                          <span className="text-slate-500 dark:text-[#98A0B2]">Draft</span>
-                        </>
+                      {t.step === 'narrative' ? (
+                        <span className="text-slate-500 dark:text-[#98A0B2]">Draft</span>
+                      ) : t.promptMode === 'cleansed' ? (
+                        <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                          Cleansed
+                        </span>
+                      ) : (
+                        <span className="text-slate-600 dark:text-[#98A0B2]">
+                          Original
+                        </span>
                       )}
                     </div>
                   </div>
@@ -2307,6 +2479,16 @@ export default function App() {
                       <span className="text-[#9A6712] dark:text-[#D4A853]/85 truncate" title={sourceName}>
                         {sourceName}
                       </span>
+                      <span className="shrink-0">·</span>
+                      {t.promptMode === 'cleansed' ? (
+                        <span className="text-emerald-700 dark:text-emerald-300 font-semibold shrink-0">
+                          Cleansed
+                        </span>
+                      ) : (
+                        <span className="text-slate-600 dark:text-[#98A0B2] shrink-0">
+                          Original
+                        </span>
+                      )}
                     </div>
                   </div>
                 );
@@ -2419,6 +2601,7 @@ export default function App() {
               <OpenedCardSpread
                 thread={activeThread}
                 hasActiveProfile={Boolean(activeProfile)}
+                originalPromptText={fullConsultingPrompt?.fullCombinedPrompt}
                 isSendingChat={isSendingChat}
                 chatError={chatError}
                 onSendChat={handleSendChat}
@@ -2801,7 +2984,7 @@ export default function App() {
                           upsertSavedThread(updated, activeProfile);
                         }
                       }}
-                      onSubmitThread={handleSubmitThread}
+                      onSubmitThread={() => void handleRequestSubmitThread()}
                       onCopyImportPrompt={handleCopyImportCardPrompt}
                     />
                   </div>
@@ -2811,6 +2994,7 @@ export default function App() {
               /* COMPLETED READING: CARD SPREAD + FOLLOW-UP CHAT */
               <OpenedCardSpread
                 thread={activeThread}
+                originalPromptText={fullConsultingPrompt?.fullCombinedPrompt}
                 isSendingChat={isSendingChat}
                 chatError={chatError}
                 onSendChat={handleSendChat}
@@ -2841,99 +3025,187 @@ export default function App() {
           </div>
         </div>
 
-        {/* BOTTOM COMPLETE-PROMPT BAR (CONSULTING STATE + READING INSPECTOR) */}
-        {activeProfile &&
-          !activeThread.isImported &&
-          fullConsultingPrompt &&
-          (isAnalyzing || activeThread.step === 'reading') && (
-            <div className="shrink-0 border-t border-slate-900/10 dark:border-white/[0.09] bg-white/75 dark:bg-white/[0.035] backdrop-blur-2xl shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
-              {showFullPromptPreview && (
-                <div className="border-b border-slate-900/10 dark:border-white/[0.09] bg-slate-900/[0.03] dark:bg-black/25 backdrop-blur-xl px-6 py-3">
-                  <div className="max-w-4xl mx-auto">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-[11px] font-mono uppercase tracking-wider text-[#9A6712] dark:text-[#D4A853]">
-                        Complete 3-Fold Prompt Dump (System + Natal + Past + Cards + Future)
+        {/* BOTTOM COMPLETE-PROMPT BAR (CONSULTING STATE + READING INSPECTOR WITH CLEANSED & ORIGINAL TOGGLE) */}
+        {(fullConsultingPrompt || activeThread.cleansedPromptPreview) &&
+          (isAnalyzing || activeThread.step === 'reading') && (() => {
+            const hasCleansed = Boolean(activeThread.cleansedPromptPreview);
+            const hasOriginal = Boolean(fullConsultingPrompt);
+            const showingCleansed =
+              promptInspectorTab === 'cleansed' && hasCleansed
+                ? true
+                : !hasOriginal && hasCleansed;
+            const displayedPromptText = showingCleansed
+              ? activeThread.cleansedPromptPreview || ''
+              : fullConsultingPrompt?.fullCombinedPrompt || '';
+            const previewSnippet = displayedPromptText.replace(/\s+/g, ' ').slice(0, 140);
+
+            return (
+              <div className="shrink-0 border-t border-slate-900/10 dark:border-white/[0.09] bg-white/75 dark:bg-white/[0.035] backdrop-blur-2xl shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+                {showFullPromptPreview && (
+                  <div className="border-b border-slate-900/10 dark:border-white/[0.09] bg-slate-900/[0.03] dark:bg-black/25 backdrop-blur-xl px-6 py-3">
+                    <div className="max-w-4xl mx-auto space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-mono uppercase tracking-wider text-[#9A6712] dark:text-[#D4A853]">
+                            {showingCleansed
+                              ? 'Cleansed Prompt (Python Add-On)'
+                              : 'Original (Non-Cleansed) 3-Fold Prompt'}
+                          </span>
+                          {hasCleansed && hasOriginal && (
+                            <div className="inline-flex items-center rounded-lg border border-slate-900/12 dark:border-white/15 bg-white/75 dark:bg-white/[0.04] p-0.5 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => setPromptInspectorTab('cleansed')}
+                                className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
+                                  showingCleansed
+                                    ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0d1411]'
+                                    : 'text-slate-600 dark:text-[#98A0B2] hover:text-[#111827] dark:hover:text-[#EDEFF5]'
+                                }`}
+                              >
+                                Cleansed
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPromptInspectorTab('original')}
+                                className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
+                                  !showingCleansed
+                                    ? 'bg-[#D4A853] text-[#111318] font-semibold'
+                                    : 'text-slate-600 dark:text-[#98A0B2] hover:text-[#111827] dark:hover:text-[#EDEFF5]'
+                                }`}
+                              >
+                                Original (Non-Cleansed)
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-[#7D8596]">
+                          {displayedPromptText.length.toLocaleString()} chars · ~
+                          {Math.ceil(displayedPromptText.length / 4).toLocaleString()} tok
+                        </span>
+                      </div>
+
+                      {showingCleansed &&
+                        activeThread.promptStats?.removedCategories &&
+                        activeThread.promptStats.removedCategories.length > 0 && (
+                          <div className="rounded-lg border border-emerald-500/25 bg-emerald-50/70 dark:bg-emerald-500/[0.08] px-3 py-2 text-[11px] font-mono text-emerald-800 dark:text-emerald-200 flex flex-wrap items-center gap-x-4 gap-y-1">
+                            <span className="font-semibold">
+                              Clean Notes ({activeThread.promptStats.savedPercent}% saved):
+                            </span>
+                            {activeThread.promptStats.removedCategories.map((cat) => (
+                              <span key={cat.category} className="tabular-nums">
+                                {cat.category}: -{cat.tokens} tok
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                      <pre className="max-h-72 overflow-y-auto rounded-xl border border-slate-900/10 dark:border-white/10 bg-white/90 dark:bg-white/[0.03] backdrop-blur-md p-3 text-[11px] leading-relaxed font-mono text-slate-800 dark:text-[#C8CDD8] whitespace-pre-wrap break-words select-all">
+                        {displayedPromptText}
+                      </pre>
+                    </div>
+                  </div>
+                )}
+
+                <div className="px-6 py-2.5">
+                  <div className="max-w-4xl mx-auto flex items-center justify-between gap-4">
+                    <div className="min-w-0 flex items-center gap-3">
+                      <span
+                        className={`inline-flex items-center gap-1.5 shrink-0 text-[11px] font-mono uppercase tracking-wider ${
+                          activeThread.promptMode === 'cleansed'
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : 'text-[#9A6712] dark:text-[#D4A853]'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            isAnalyzing
+                              ? 'bg-[#B47B1E] dark:bg-[#D4A853] animate-pulse'
+                              : 'bg-emerald-500 dark:bg-emerald-400'
+                          }`}
+                        />
+                        {isAnalyzing
+                          ? activeThread.promptMode === 'cleansed'
+                            ? 'Consulting Cleansed'
+                            : 'Consulting Original'
+                          : activeThread.promptMode === 'cleansed'
+                          ? 'Cleansed Prompt'
+                          : 'Original Prompt'}
                       </span>
-                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-[#7D8596]">
-                        {fullConsultingPrompt.fullCombinedPrompt.length.toLocaleString()} chars · ~
-                        {Math.ceil(fullConsultingPrompt.fullCombinedPrompt.length / 4).toLocaleString()} tok
+                      <span className="hidden sm:inline text-[11px] font-mono tabular-nums text-slate-500 dark:text-[#7D8596] shrink-0">
+                        {displayedPromptText.length.toLocaleString()} chars
+                      </span>
+                      <span className="text-xs font-mono text-slate-600 dark:text-[#98A0B2] truncate">
+                        {previewSnippet}…
                       </span>
                     </div>
-                    <pre className="max-h-72 overflow-y-auto rounded-xl border border-slate-900/10 dark:border-white/10 bg-white/90 dark:bg-white/[0.03] backdrop-blur-md p-3 text-[11px] leading-relaxed font-mono text-slate-800 dark:text-[#C8CDD8] whitespace-pre-wrap break-words select-all">
-                      {fullConsultingPrompt.fullCombinedPrompt}
-                    </pre>
-                  </div>
-                </div>
-              )}
 
-              <div className="px-6 py-2.5">
-                <div className="max-w-4xl mx-auto flex items-center justify-between gap-4">
-                  <div className="min-w-0 flex items-center gap-3">
-                    <span className="inline-flex items-center gap-1.5 shrink-0 text-[11px] font-mono uppercase tracking-wider text-[#9A6712] dark:text-[#D4A853]">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          isAnalyzing ? 'bg-[#B47B1E] dark:bg-[#D4A853] animate-pulse' : 'bg-emerald-500 dark:bg-emerald-400'
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowFullPromptPreview((v) => !v)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-900/12 dark:border-white/12 bg-white/80 hover:bg-white dark:bg-white/[0.045] dark:hover:bg-white/[0.09] backdrop-blur-md text-[11px] font-medium text-slate-700 dark:text-[#C8CEDB] inline-flex items-center gap-1.5 transition-colors"
+                        title={showFullPromptPreview ? 'Hide prompt inspector' : 'View cleansed & original prompts'}
+                      >
+                        {showFullPromptPreview ? (
+                          <>
+                            <ChevronDown className="w-3.5 h-3.5" />
+                            <span>Hide Prompt</span>
+                          </>
+                        ) : (
+                          <>
+                            <ChevronUp className="w-3.5 h-3.5" />
+                            <span>View Prompt</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleCopyFullPrompt}
+                        title="Copy active prompt to clipboard"
+                        aria-label="Copy active prompt to clipboard"
+                        className={`px-3 py-1.5 rounded-lg border backdrop-blur-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                          copiedPrompt
+                            ? 'border-emerald-500/40 bg-emerald-50 text-emerald-800 dark:border-emerald-400/50 dark:bg-emerald-500/15 dark:text-emerald-200'
+                            : 'border-[#B47B1E]/40 bg-[#D4A853]/15 hover:bg-[#D4A853]/25 text-[#9A6712] dark:border-[#D4A853]/45 dark:bg-[#D4A853]/12 dark:hover:bg-[#D4A853]/22 dark:text-[#D4A853]'
                         }`}
-                      />
-                      {isAnalyzing ? 'Consulting Prompt' : 'Complete Prompt'}
-                    </span>
-                    <span className="hidden sm:inline text-[11px] font-mono tabular-nums text-slate-500 dark:text-[#7D8596] shrink-0">
-                      {fullConsultingPrompt.fullCombinedPrompt.length.toLocaleString()} chars
-                    </span>
-                    <span className="text-xs font-mono text-slate-600 dark:text-[#98A0B2] truncate">
-                      {fullConsultingPrompt.userPrompt.replace(/\s+/g, ' ').slice(0, 140)}…
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setShowFullPromptPreview((v) => !v)}
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-900/12 dark:border-white/12 bg-white/80 hover:bg-white dark:bg-white/[0.045] dark:hover:bg-white/[0.09] backdrop-blur-md text-[11px] font-medium text-slate-700 dark:text-[#C8CEDB] inline-flex items-center gap-1.5 transition-colors"
-                      title={showFullPromptPreview ? 'Hide complete prompt' : 'View complete prompt'}
-                    >
-                      {showFullPromptPreview ? (
-                        <>
-                          <ChevronDown className="w-3.5 h-3.5" />
-                          <span>Hide Prompt</span>
-                        </>
-                      ) : (
-                        <>
-                          <ChevronUp className="w-3.5 h-3.5" />
-                          <span>View Prompt</span>
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleCopyFullPrompt}
-                      title="Copy entire constructed prompt dump to clipboard"
-                      aria-label="Copy entire constructed prompt dump to clipboard"
-                      className={`px-3 py-1.5 rounded-lg border backdrop-blur-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                        copiedPrompt
-                          ? 'border-emerald-500/40 bg-emerald-50 text-emerald-800 dark:border-emerald-400/50 dark:bg-emerald-500/15 dark:text-emerald-200'
-                          : 'border-[#B47B1E]/40 bg-[#D4A853]/15 hover:bg-[#D4A853]/25 text-[#9A6712] dark:border-[#D4A853]/45 dark:bg-[#D4A853]/12 dark:hover:bg-[#D4A853]/22 dark:text-[#D4A853]'
-                      }`}
-                    >
-                      {copiedPrompt ? (
-                        <>
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>Copy Prompt</span>
-                        </>
-                      )}
-                    </button>
+                      >
+                        {copiedPrompt ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>
+                              {showingCleansed ? 'Copy Cleansed' : 'Copy Original'}
+                            </span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
       </main>
+
+      <SubmitPromptModeModal
+        isOpen={submitModeModalOpen}
+        providerLabel={apiConfig.llmProvider === 'fable' ? 'Fable' : 'Gemini'}
+        cardTitle={activeThread.cards[0]?.title || activeThread.title || 'Magic Card'}
+        originalCharCount={fullConsultingPrompt?.fullCombinedPrompt.length || 0}
+        originalTokenEstimate={
+          Math.ceil((fullConsultingPrompt?.fullCombinedPrompt.length || 0) / 4)
+        }
+        previewData={submitPreviewData}
+        isLoadingPreview={isLoadingSubmitPreview}
+        previewError={submitPreviewError}
+        onClose={() => setSubmitModeModalOpen(false)}
+        onSelectMode={(mode, preview) => void executeSubmitThread(mode, preview)}
+      />
 
       {(() => {
         const targetThread = importTargetThreadId
@@ -2951,6 +3223,7 @@ export default function App() {
                 : undefined
             }
             onClose={() => {
+              importBannerSessionRef.current += 1;
               activeImportBatchThreadRef.current = null;
               setImportModalOpen(false);
               setImportPromptBanner(null);

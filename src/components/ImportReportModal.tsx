@@ -6,11 +6,19 @@ import {
   Copy,
   FileCode2,
   FileUp,
+  Loader2,
+  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
-import { ImportedSourceSystem } from '../types/astro';
+import {
+  ImportedSourceSystem,
+  PromptCompressionStats,
+  PromptMode,
+} from '../types/astro';
 import { ImportFileFormat } from '../data/importedReportParser';
+
+export type ImportPromptVariant = 'cleansed' | 'condensed' | 'original';
 
 export interface CopiedPromptBannerInfo {
   condensedPrompt: string;
@@ -18,6 +26,12 @@ export interface CopiedPromptBannerInfo {
   condensedLength: number;
   savedPercent: number;
   suggestedTitle?: string;
+  originalPrompt?: string;
+  cleansedPrompt?: string;
+  stats?: PromptCompressionStats;
+  isCompressingCleansed?: boolean;
+  compressError?: string | null;
+  activeCopyMode?: ImportPromptVariant;
 }
 
 interface LastImportSummary {
@@ -39,6 +53,9 @@ interface ImportReportModalProps {
     preferredSource: ImportedSourceSystem | 'auto';
     customTitle?: string;
     useStagedCardContext?: boolean;
+    promptMode?: PromptMode;
+    promptStats?: PromptCompressionStats;
+    cleansedPromptPreview?: string;
   }) => LastImportSummary;
 }
 
@@ -60,6 +77,10 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({
   onImportContent,
 }) => {
   const [sourceChoice, setSourceChoice] = useState<ImportedSourceSystem | 'auto'>('auto');
+  const [manualPromptMode, setManualPromptMode] = useState<PromptMode>('original');
+  const [promptVariant, setPromptVariant] = useState<ImportPromptVariant>('cleansed');
+  const [userPickedVariant, setUserPickedVariant] = useState(false);
+  const [showDedupeNotes, setShowDedupeNotes] = useState(false);
   const [customTitle, setCustomTitle] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [showPasteBox, setShowPasteBox] = useState(false);
@@ -73,16 +94,70 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({
     if (isOpen) {
       setImportError(null);
       setShowPromptText(false);
+      setShowDedupeNotes(false);
       setCopiedAgain(false);
+      setUserPickedVariant(false);
+      setManualPromptMode('original');
+      setPromptVariant(
+        copiedPromptInfo?.activeCopyMode ||
+          (copiedPromptInfo?.cleansedPrompt ? 'cleansed' : 'condensed')
+      );
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen || !copiedPromptInfo || userPickedVariant) return;
+    if (copiedPromptInfo.cleansedPrompt) {
+      setPromptVariant('cleansed');
+    } else if (copiedPromptInfo.compressError) {
+      setPromptVariant('condensed');
+    }
+  }, [isOpen, copiedPromptInfo?.cleansedPrompt, copiedPromptInfo?.compressError, userPickedVariant]);
+
   if (!isOpen) return null;
 
-  const handleCopyAgain = async () => {
-    if (!copiedPromptInfo?.condensedPrompt) return;
+  const getActivePromptText = (): string => {
+    if (!copiedPromptInfo) return '';
+    if (promptVariant === 'cleansed' && copiedPromptInfo.cleansedPrompt) {
+      return copiedPromptInfo.cleansedPrompt;
+    }
+    if (promptVariant === 'original' && copiedPromptInfo.originalPrompt) {
+      return copiedPromptInfo.originalPrompt;
+    }
+    return copiedPromptInfo.condensedPrompt;
+  };
+
+  const resolvedPromptModeForImport: PromptMode = copiedPromptInfo
+    ? promptVariant === 'cleansed' && Boolean(copiedPromptInfo.cleansedPrompt)
+      ? 'cleansed'
+      : 'original'
+    : manualPromptMode;
+
+  const handleSelectVariant = async (variant: ImportPromptVariant) => {
+    setUserPickedVariant(true);
+    setPromptVariant(variant);
+    if (!copiedPromptInfo) return;
+    const text =
+      variant === 'cleansed'
+        ? copiedPromptInfo.cleansedPrompt
+        : variant === 'original'
+        ? copiedPromptInfo.originalPrompt
+        : copiedPromptInfo.condensedPrompt;
+    if (!text) return;
     try {
-      await navigator.clipboard.writeText(copiedPromptInfo.condensedPrompt);
+      await navigator.clipboard.writeText(text);
+      setCopiedAgain(true);
+      window.setTimeout(() => setCopiedAgain(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleCopyAgain = async () => {
+    const text = getActivePromptText();
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
       setCopiedAgain(true);
       window.setTimeout(() => setCopiedAgain(false), 2000);
     } catch {
@@ -107,6 +182,10 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({
           preferredSource: sourceChoice,
           customTitle: files.length === 1 ? customTitle : undefined,
           useStagedCardContext: Boolean(copiedPromptInfo),
+          promptMode: resolvedPromptModeForImport,
+          promptStats:
+            resolvedPromptModeForImport === 'cleansed' ? copiedPromptInfo?.stats : undefined,
+          cleansedPromptPreview: copiedPromptInfo?.cleansedPrompt,
         });
         importedCount += 1;
       } catch (err: unknown) {
@@ -149,6 +228,10 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({
         preferredSource: sourceChoice,
         customTitle,
         useStagedCardContext: Boolean(copiedPromptInfo),
+        promptMode: resolvedPromptModeForImport,
+        promptStats:
+          resolvedPromptModeForImport === 'cleansed' ? copiedPromptInfo?.stats : undefined,
+        cleansedPromptPreview: copiedPromptInfo?.cleansedPrompt,
       });
       setPastedText('');
       setCustomTitle('');
@@ -160,6 +243,8 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({
       );
     }
   };
+
+  const activeText = getActivePromptText();
 
   return (
     <div
@@ -199,21 +284,104 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({
 
         {/* Body */}
         <div className="p-5 space-y-4 overflow-y-auto">
-          {/* Condensed Prompt Copied Status (when launched via Import Card) */}
+          {/* Prompt Copy & Switcher (when launched via Import Card) */}
           {copiedPromptInfo && (
             <div className="rounded-xl border border-emerald-300 dark:border-emerald-400/30 bg-emerald-50 dark:bg-emerald-500/[0.08] p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
-                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  <span>Condensed Prompt Copied to Clipboard</span>
+                  {copiedPromptInfo.isCompressingCleansed ? (
+                    <>
+                      <Loader2 className="w-4 h-4 shrink-0 animate-spin text-emerald-600 dark:text-emerald-400" />
+                      <span>Preparing Cleansed Prompt via Python...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>
+                        {promptVariant === 'cleansed' && copiedPromptInfo.cleansedPrompt
+                          ? 'Cleansed Prompt (Python Add-On) Copied'
+                          : promptVariant === 'original'
+                          ? 'Original (Non-Cleansed) Prompt Ready'
+                          : 'Condensed Prompt Copied to Clipboard'}
+                      </span>
+                    </>
+                  )}
                 </div>
-                <span className="text-[11px] font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
-                  {copiedPromptInfo.condensedLength.toLocaleString()} chars · {copiedPromptInfo.savedPercent}% smaller
-                </span>
+
+                {promptVariant === 'cleansed' && copiedPromptInfo.stats ? (
+                  <span className="text-[11px] font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+                    {copiedPromptInfo.stats.sentTokens.toLocaleString()} tok ·{' '}
+                    {copiedPromptInfo.stats.savedPercent >= 0
+                      ? `-${copiedPromptInfo.stats.savedPercent}%`
+                      : `+${Math.abs(copiedPromptInfo.stats.savedPercent)}%`}
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+                    {activeText.length.toLocaleString()} chars
+                  </span>
+                )}
               </div>
+
+              {/* Variant Selector: Cleansed (Python Add-On) | Condensed | Original (Non-Cleansed) */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!copiedPromptInfo.cleansedPrompt && !copiedPromptInfo.isCompressingCleansed}
+                  onClick={() => void handleSelectVariant('cleansed')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border inline-flex items-center gap-1 transition-colors disabled:opacity-45 ${
+                    promptVariant === 'cleansed'
+                      ? 'border-emerald-500/60 bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0d1411] font-semibold'
+                      : 'border-slate-900/12 dark:border-white/15 bg-white/80 dark:bg-black/25 text-slate-700 dark:text-[#C8CEDB] hover:bg-white dark:hover:bg-black/40'
+                  }`}
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>
+                    Cleansed (Python)
+                    {copiedPromptInfo.stats
+                      ? copiedPromptInfo.stats.savedPercent >= 0
+                        ? ` · -${copiedPromptInfo.stats.savedPercent}%`
+                        : ` · +${Math.abs(copiedPromptInfo.stats.savedPercent)}%`
+                      : ''}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleSelectVariant('condensed')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                    promptVariant === 'condensed'
+                      ? 'border-[#B47B1E]/60 bg-[#D4A853] text-[#111318] font-semibold'
+                      : 'border-slate-900/12 dark:border-white/15 bg-white/80 dark:bg-black/25 text-slate-700 dark:text-[#C8CEDB] hover:bg-white dark:hover:bg-black/40'
+                  }`}
+                >
+                  Condensed · -{copiedPromptInfo.savedPercent}%
+                </button>
+
+                {copiedPromptInfo.originalPrompt && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectVariant('original')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                      promptVariant === 'original'
+                        ? 'border-slate-900/40 dark:border-white/40 bg-slate-800 text-white dark:bg-white dark:text-[#111318] font-semibold'
+                        : 'border-slate-900/12 dark:border-white/15 bg-white/80 dark:bg-black/25 text-slate-700 dark:text-[#C8CEDB] hover:bg-white dark:hover:bg-black/40'
+                    }`}
+                  >
+                    Original (Non-Cleansed)
+                  </button>
+                )}
+              </div>
+
+              {copiedPromptInfo.compressError && (
+                <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                  Python add-on unavailable ({copiedPromptInfo.compressError}); condensed prompt is ready to use.
+                </p>
+              )}
+
               <p className="text-[11px] text-emerald-800/90 dark:text-emerald-200/85 leading-relaxed">
                 Includes full Natal Baseline, Past Transits, Past Event Narrative, Future Transits, and Future Question. Paste it into ChatGPT, Claude, Gemini, or Copilot, upload the first <span className="font-mono font-semibold">.md</span> report below, and add additional provider reports one by one inside the thread.
               </p>
+
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -223,12 +391,12 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({
                   {copiedAgain ? (
                     <>
                       <Check className="w-3 h-3" />
-                      <span>Copied Again</span>
+                      <span>Copied</span>
                     </>
                   ) : (
                     <>
                       <Copy className="w-3 h-3" />
-                      <span>Copy Prompt Again</span>
+                      <span>Copy Active Prompt</span>
                     </>
                   )}
                 </button>
@@ -239,10 +407,37 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({
                 >
                   {showPromptText ? 'Hide Prompt' : 'Inspect Prompt'}
                 </button>
+                {copiedPromptInfo.stats?.removedCategories &&
+                  copiedPromptInfo.stats.removedCategories.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowDedupeNotes((v) => !v)}
+                      className="px-2.5 py-1 rounded-lg border border-slate-900/12 dark:border-white/15 bg-white/75 dark:bg-white/[0.04] hover:bg-white dark:hover:bg-white/[0.08] text-[11px] font-medium text-slate-700 dark:text-[#C8CEDB] transition-colors"
+                    >
+                      {showDedupeNotes ? 'Hide Clean Notes' : 'Cleansed Notes'}
+                    </button>
+                  )}
               </div>
+
+              {showDedupeNotes && copiedPromptInfo.stats?.removedCategories && (
+                <div className="rounded-lg border border-emerald-500/25 bg-white/80 dark:bg-black/30 p-2.5 space-y-1 text-[11px] font-mono text-slate-700 dark:text-[#C8CEDB]">
+                  <div className="text-[10px] uppercase tracking-wider text-emerald-700 dark:text-emerald-300 font-semibold">
+                    Python Add-On Deduplication Notes ({copiedPromptInfo.stats.roundTripVerified ? 'Lossless Verified' : 'Deduped'})
+                  </div>
+                  {copiedPromptInfo.stats.removedCategories.map((cat) => (
+                    <div key={cat.category} className="flex items-center justify-between gap-2">
+                      <span className="truncate">{cat.category}</span>
+                      <span className="text-emerald-700 dark:text-emerald-300 shrink-0 tabular-nums">
+                        -{cat.tokens} tok ({cat.lines} lines)
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {showPromptText && (
                 <pre className="max-h-48 overflow-y-auto rounded-lg border border-slate-900/10 dark:border-white/10 bg-white/90 dark:bg-black/35 p-3 text-[11px] font-mono leading-relaxed text-slate-800 dark:text-[#C8CEDB] whitespace-pre-wrap break-words select-all">
-                  {copiedPromptInfo.condensedPrompt}
+                  {activeText}
                 </pre>
               )}
             </div>
@@ -256,6 +451,39 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({
               <span className="font-mono font-medium text-[#9A6712] dark:text-[#D4A853]">
                 {existingReportLabels.join(' · ')}
               </span>
+            </div>
+          )}
+
+          {/* Prompt Flow Tag (for manual uploads without Import Card banner) */}
+          {!copiedPromptInfo && !targetThreadTitle && (
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-medium text-slate-600 dark:text-[#98A0B2]">
+                Prompt Flow Used Externally
+              </label>
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl border border-slate-900/10 dark:border-white/10 bg-slate-900/[0.035] dark:bg-white/[0.03]">
+                <button
+                  type="button"
+                  onClick={() => setManualPromptMode('original')}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-medium transition-colors ${
+                    manualPromptMode === 'original'
+                      ? 'bg-[#D4A853] text-[#111318] font-semibold'
+                      : 'text-slate-600 dark:text-[#98A0B2] hover:text-[#111827] dark:hover:text-[#EDEFF5] hover:bg-white/70 dark:hover:bg-white/[0.05]'
+                  }`}
+                >
+                  Original (Non-Cleansed)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManualPromptMode('cleansed')}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-medium transition-colors ${
+                    manualPromptMode === 'cleansed'
+                      ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-[#0d1411] font-semibold'
+                      : 'text-slate-600 dark:text-[#98A0B2] hover:text-[#111827] dark:hover:text-[#EDEFF5] hover:bg-white/70 dark:hover:bg-white/[0.05]'
+                  }`}
+                >
+                  Cleansed (Python Add-On)
+                </button>
+              </div>
             </div>
           )}
 
