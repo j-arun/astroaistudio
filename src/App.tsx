@@ -22,6 +22,7 @@ import {
   AstroThread,
   CardReading,
   GrahaTimelineData,
+  ImportedProviderReport,
   ImportedSourceSystem,
   LlmProvider,
   MagicCard,
@@ -50,7 +51,10 @@ import { buildAnalyzePromptParts } from './data/promptBuilder';
 import { buildCondensedImportPrompt } from './data/importPromptBuilder';
 import { getCardTheme } from './data/cardThemes';
 import { ProviderIcon } from './components/ProviderIcon';
-import { parseImportedReport } from './data/importedReportParser';
+import {
+  getImportedSourceDisplayName,
+  parseImportedReport,
+} from './data/importedReportParser';
 
 const STORAGE_PROFILES_KEY = 'astro_studio_profiles_v2';
 const STORAGE_THREADS_KEY = 'astro_studio_threads_v2';
@@ -160,6 +164,34 @@ function resolveThreadProvider(thread: AstroThread): LlmProvider | null {
     return 'gemini';
   }
   return null;
+}
+
+function getThreadImportedReports(thread: AstroThread): ImportedProviderReport[] {
+  if (Array.isArray(thread.importedReports) && thread.importedReports.length > 0) {
+    return thread.importedReports;
+  }
+  if (!thread.isImported) return [];
+  const fallbackSource: ImportedSourceSystem = thread.importedSource || 'other';
+  const fallbackReading: CardReading = thread.cards?.[0]?.reading || {
+    verdictSummary: thread.overallSynthesis || '',
+    planetaryTriggers: '',
+    timingWindow: '',
+    guidance: '',
+  };
+  return [
+    {
+      id: `legacy-${thread.id}`,
+      source: fallbackSource,
+      label: getImportedSourceDisplayName(fallbackSource),
+      fileName: thread.importedFileName,
+      format: thread.importFormat,
+      rawContent: thread.importedRawContent,
+      overallSynthesis: thread.overallSynthesis,
+      reading: fallbackReading,
+      extraSections: thread.importedSections,
+      importedAt: thread.submittedAt || thread.createdAt,
+    },
+  ];
 }
 
 function normalizeThread(thread: AstroThread): AstroThread {
@@ -318,6 +350,8 @@ export default function App() {
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importPromptBanner, setImportPromptBanner] =
     useState<CopiedPromptBannerInfo | null>(null);
+  const [importTargetThreadId, setImportTargetThreadId] = useState<string | null>(null);
+  const activeImportBatchThreadRef = useRef<string | null>(null);
   const [appTheme, setAppTheme] = useState<AppTheme>(() => {
     try {
       return localStorage.getItem(STORAGE_THEME_KEY) === 'daylight' ? 'daylight' : 'primary';
@@ -682,6 +716,8 @@ export default function App() {
       futureWindow: activeThread.futureWindow,
     });
     await copyPlainTextToClipboard(result.condensedPrompt);
+    activeImportBatchThreadRef.current = null;
+    setImportTargetThreadId(null);
     setImportPromptBanner({
       ...result,
       suggestedTitle: activeThread.cards[0]?.title || undefined,
@@ -857,6 +893,13 @@ export default function App() {
     }
   };
 
+  const handleOpenAddReportToThread = (threadId: string) => {
+    activeImportBatchThreadRef.current = threadId;
+    setImportTargetThreadId(threadId);
+    setImportPromptBanner(null);
+    setImportModalOpen(true);
+  };
+
   const handleImportReport = (params: {
     rawContent: string;
     fileName?: string;
@@ -864,6 +907,53 @@ export default function App() {
     customTitle?: string;
     useStagedCardContext?: boolean;
   }) => {
+    const targetId = activeImportBatchThreadRef.current || importTargetThreadId;
+    const existingTarget = targetId
+      ? savedThreadsRef.current.find((t) => t.id === targetId) ||
+        (activeThread.id === targetId ? activeThread : undefined)
+      : undefined;
+
+    if (existingTarget && existingTarget.isImported) {
+      const existingReports = getThreadImportedReports(existingTarget);
+      const parsed = parseImportedReport(params.rawContent, {
+        fileName: params.fileName,
+        preferredSource: params.preferredSource,
+        customTitle: existingTarget.title,
+        profileId: existingTarget.profileId || activeProfile?.id || '',
+        personId: existingTarget.personId || activeProfile?.personId,
+        defaultNarrativeWindow: existingTarget.narrativeWindow,
+        defaultFutureWindow: existingTarget.futureWindow,
+        stagedCards: existingTarget.cards,
+        preferStagedContext: true,
+        existingReports,
+      });
+
+      const nextReports = [...existingReports, parsed.report];
+      const updatedThread: AstroThread = {
+        ...existingTarget,
+        importedReports: nextReports,
+        updatedAt: new Date().toISOString(),
+      };
+      const saved = upsertSavedThread(updatedThread, activeProfile);
+      activeImportBatchThreadRef.current = saved.id;
+      setActiveThread(saved);
+      setPastSet(true);
+      setFutureSet(true);
+      setImportPromptBanner(null);
+      setAnalyzeError(null);
+      setTimelineBuildError(null);
+      setFollowUpWindowError(null);
+      setChatError(null);
+      setFailedChatRequest(null);
+
+      return {
+        title: saved.title,
+        format: parsed.detectedFormat,
+        source: parsed.detectedSource,
+        matchedFields: parsed.matchedFields,
+      };
+    }
+
     const useStaged = Boolean(
       params.useStagedCardContext && activeThread.cards.length > 0 && !activeThread.isImported
     );
@@ -880,6 +970,7 @@ export default function App() {
     });
 
     const saved = upsertSavedThread(parsed.thread, activeProfile);
+    activeImportBatchThreadRef.current = saved.id;
     setActiveThread(saved);
     setPastSet(true);
     setFutureSet(true);
@@ -896,6 +987,31 @@ export default function App() {
       source: parsed.detectedSource,
       matchedFields: parsed.matchedFields,
     };
+  };
+
+  const handleRemoveImportedReport = (reportId: string) => {
+    if (!activeThread.isImported) return;
+    const existingReports = getThreadImportedReports(activeThread);
+    if (existingReports.length <= 1) return;
+    const nextReports = existingReports.filter((r) => r.id !== reportId);
+    if (nextReports.length === 0) return;
+    const lead = nextReports[0];
+    const updatedThread: AstroThread = {
+      ...activeThread,
+      importedReports: nextReports,
+      importedSource: lead.source,
+      importFormat: lead.format,
+      importedFileName: lead.fileName,
+      importedRawContent: lead.rawContent,
+      importedSections: lead.extraSections,
+      overallSynthesis: lead.overallSynthesis,
+      cards: activeThread.cards.map((c, idx) =>
+        idx === 0 ? { ...c, reading: lead.reading } : c
+      ),
+      updatedAt: new Date().toISOString(),
+    };
+    const saved = upsertSavedThread(updatedThread, activeProfile);
+    setActiveThread(saved);
   };
 
   const handleStartRenameThread = (e: React.MouseEvent, thread: AstroThread) => {
@@ -1196,40 +1312,60 @@ export default function App() {
     }
   };
 
-  // Attach GrahaTimelineData onto a specific thread/card reading (primary or private) and persist
+  // Attach GrahaTimelineData onto a specific thread/card reading (or imported report tab) and persist
   const attachGrahaTimelineToThread = (
     targetThreadId: string,
     targetCardId: string,
     sourceTab: 'primary' | 'private',
     grahaTimeline: GrahaTimelineData,
-    fallbackThread?: AstroThread
+    fallbackThread?: AstroThread,
+    targetReportId?: string
   ) => {
-    const attach = (thread: AstroThread): AstroThread => ({
-      ...thread,
-      updatedAt: new Date().toISOString(),
-      cards: thread.cards.map((c) => {
-        if (c.id !== targetCardId) return c;
-        if (sourceTab === 'private' && c.privateReading) {
-          return {
-            ...c,
-            privateReading: {
-              ...c.privateReading,
-              grahaTimeline,
-            },
-          };
-        }
-        if (c.reading) {
-          return {
-            ...c,
-            reading: {
-              ...c.reading,
-              grahaTimeline,
-            },
-          };
-        }
-        return c;
-      }),
-    });
+    const attach = (thread: AstroThread): AstroThread => {
+      let nextImportedReports = thread.importedReports;
+      if (thread.isImported && targetReportId) {
+        const baseReports = getThreadImportedReports(thread);
+        nextImportedReports = baseReports.map((rep) =>
+          rep.id === targetReportId
+            ? {
+                ...rep,
+                reading: {
+                  ...rep.reading,
+                  grahaTimeline,
+                },
+              }
+            : rep
+        );
+      }
+
+      return {
+        ...thread,
+        importedReports: nextImportedReports,
+        updatedAt: new Date().toISOString(),
+        cards: thread.cards.map((c) => {
+          if (c.id !== targetCardId) return c;
+          if (sourceTab === 'private' && c.privateReading) {
+            return {
+              ...c,
+              privateReading: {
+                ...c.privateReading,
+                grahaTimeline,
+              },
+            };
+          }
+          if (c.reading) {
+            return {
+              ...c,
+              reading: {
+                ...c.reading,
+                grahaTimeline,
+              },
+            };
+          }
+          return c;
+        }),
+      };
+    };
 
     setActiveThread((prev) => (prev.id === targetThreadId ? attach(prev) : prev));
     void persistThreads((prevThreads) => {
@@ -1247,12 +1383,18 @@ export default function App() {
   const runPrivateTimelineDecision = async (
     targetThread: AstroThread,
     targetCardId?: string,
-    sourceTab: 'primary' | 'private' = 'primary'
+    sourceTab: 'primary' | 'private' = 'primary',
+    targetReportId?: string
   ) => {
     const targetCard =
       targetThread.cards.find((c) => c.id === targetCardId) || targetThread.cards[0];
+    const importedReportReading =
+      targetThread.isImported && targetReportId
+        ? getThreadImportedReports(targetThread).find((r) => r.id === targetReportId)?.reading
+        : undefined;
     const sourceReading =
-      sourceTab === 'private' ? targetCard?.privateReading : targetCard?.reading;
+      importedReportReading ||
+      (sourceTab === 'private' ? targetCard?.privateReading : targetCard?.reading);
     if (!targetCard || !sourceReading?.planetaryTriggers) {
       return;
     }
@@ -1315,7 +1457,8 @@ export default function App() {
         targetCard.id,
         sourceTab,
         grahaTimeline,
-        targetThread
+        targetThread,
+        targetReportId
       );
     } catch (err: unknown) {
       setTimelineBuildError(
@@ -1993,6 +2136,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
+                    activeImportBatchThreadRef.current = null;
+                    setImportTargetThreadId(null);
                     setImportPromptBanner(null);
                     setImportModalOpen(true);
                   }}
@@ -2010,6 +2155,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  activeImportBatchThreadRef.current = null;
+                  setImportTargetThreadId(null);
                   setImportPromptBanner(null);
                   setImportModalOpen(true);
                 }}
@@ -2017,7 +2164,7 @@ export default function App() {
               >
                 <p className="text-[11px] text-slate-500 dark:text-[#7D8596] leading-relaxed">
                   Use <span className="font-semibold text-[#9A6712] dark:text-[#D4A853]">Import Card</span> or click here to upload a{' '}
-                  <span className="font-mono text-slate-700 dark:text-[#98A0B2]">.md</span> report from Claude or ChatGPT.
+                  <span className="font-mono text-slate-700 dark:text-[#98A0B2]">.md</span> report from ChatGPT, Claude, Gemini, or Copilot.
                 </p>
               </button>
             ) : (
@@ -2027,14 +2174,17 @@ export default function App() {
                 const dt = new Date(t.submittedAt || t.createdAt);
                 const dateStr = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
                 const timeStr = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                const reports = getThreadImportedReports(t);
+                const uniqueSources: ImportedSourceSystem[] = [];
+                for (const rep of reports) {
+                  if (!uniqueSources.includes(rep.source)) {
+                    uniqueSources.push(rep.source);
+                  }
+                }
                 const sourceName =
-                  t.importedSource === 'claude'
-                    ? 'Claude'
-                    : t.importedSource === 'chatgpt'
-                    ? 'ChatGPT'
-                    : t.importedSource === 'gemini'
-                    ? 'Gemini'
-                    : 'External';
+                  reports.length > 1
+                    ? reports.map((r) => r.label).join(' + ')
+                    : reports[0]?.label || getImportedSourceDisplayName(t.importedSource || 'other');
                 return (
                   <div
                     key={t.id}
@@ -2099,12 +2249,16 @@ export default function App() {
                       ) : (
                         <>
                           <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                            <ProviderIcon
-                              importedSource={t.importedSource || 'other'}
-                              provider={t.primaryProvider}
-                              model={t.primaryModel}
-                              className="w-3.5 h-3.5"
-                            />
+                            <span className="inline-flex items-center -space-x-0.5 shrink-0">
+                              {uniqueSources.slice(0, 4).map((src) => (
+                                <ProviderIcon
+                                  key={src}
+                                  importedSource={src}
+                                  model={getImportedSourceDisplayName(src)}
+                                  className="w-3.5 h-3.5"
+                                />
+                              ))}
+                            </span>
                             <p
                               className={`text-xs font-medium leading-snug truncate ${
                                 isSelected
@@ -2139,24 +2293,20 @@ export default function App() {
                         </>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-500 dark:text-[#7D8596] mt-1">
-                      <span>{dateStr}</span>
-                      <span>·</span>
-                      <span>{timeStr}</span>
+                    <div className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-500 dark:text-[#7D8596] mt-1 min-w-0">
+                      <span className="shrink-0">{dateStr}</span>
+                      <span className="shrink-0">·</span>
+                      <span className="shrink-0">{timeStr}</span>
                       {showAllProfiles && t.personId && (
                         <>
-                          <span>·</span>
-                          <span className="text-[#9A6712] dark:text-[#D4A853]/90">{t.personId}</span>
+                          <span className="shrink-0">·</span>
+                          <span className="text-[#9A6712] dark:text-[#D4A853]/90 shrink-0">{t.personId}</span>
                         </>
                       )}
-                      <span>·</span>
-                      <span className="text-[#9A6712] dark:text-[#D4A853]/85">{sourceName}</span>
-                      {t.importFormat && (
-                        <>
-                          <span>·</span>
-                          <span className="uppercase">{t.importFormat}</span>
-                        </>
-                      )}
+                      <span className="shrink-0">·</span>
+                      <span className="text-[#9A6712] dark:text-[#D4A853]/85 truncate" title={sourceName}>
+                        {sourceName}
+                      </span>
                     </div>
                   </div>
                 );
@@ -2282,18 +2432,21 @@ export default function App() {
                 onUpdateFutureWindow={handleUpdateFollowUpFutureWindow}
                 isBuildingTimeline={buildingTimelineThreadId === activeThread.id}
                 timelineBuildError={timelineBuildError}
-                onRetryTimelineBuild={(cardId, sourceTab) =>
-                  runPrivateTimelineDecision(activeThread, cardId, sourceTab)
+                onRetryTimelineBuild={(cardId, sourceTab, reportId) =>
+                  runPrivateTimelineDecision(activeThread, cardId, sourceTab, reportId)
                 }
-                onApplyManualTimelineJson={(cardId, sourceTab, data) =>
+                onApplyManualTimelineJson={(cardId, sourceTab, data, reportId) =>
                   attachGrahaTimelineToThread(
                     activeThread.id,
                     cardId,
                     sourceTab,
                     data,
-                    activeThread
+                    activeThread,
+                    reportId
                   )
                 }
+                onOpenAddImportedReport={() => handleOpenAddReportToThread(activeThread.id)}
+                onRemoveImportedReport={handleRemoveImportedReport}
               />
             ) : !activeProfile ? (
               <div className="bg-white/80 dark:bg-white/[0.04] backdrop-blur-2xl border border-slate-900/10 dark:border-white/12 shadow-[0_18px_45px_rgba(15,23,42,0.08)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_20px_50px_rgba(0,0,0,0.4)] rounded-2xl p-8 text-center space-y-4 mt-8">
@@ -2782,15 +2935,31 @@ export default function App() {
           )}
       </main>
 
-      <ImportReportModal
-        isOpen={importModalOpen}
-        copiedPromptInfo={importPromptBanner}
-        onClose={() => {
-          setImportModalOpen(false);
-          setImportPromptBanner(null);
-        }}
-        onImportContent={handleImportReport}
-      />
+      {(() => {
+        const targetThread = importTargetThreadId
+          ? savedThreads.find((t) => t.id === importTargetThreadId) ||
+            (activeThread.id === importTargetThreadId ? activeThread : undefined)
+          : undefined;
+        return (
+          <ImportReportModal
+            isOpen={importModalOpen}
+            copiedPromptInfo={importPromptBanner}
+            targetThreadTitle={targetThread?.title}
+            existingReportLabels={
+              targetThread
+                ? getThreadImportedReports(targetThread).map((r) => r.label)
+                : undefined
+            }
+            onClose={() => {
+              activeImportBatchThreadRef.current = null;
+              setImportModalOpen(false);
+              setImportPromptBanner(null);
+              setImportTargetThreadId(null);
+            }}
+            onImportContent={handleImportReport}
+          />
+        );
+      })()}
 
       {modalMode && (
         <NatalConfigModal

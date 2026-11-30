@@ -30,6 +30,8 @@ interface LastImportSummary {
 interface ImportReportModalProps {
   isOpen: boolean;
   copiedPromptInfo?: CopiedPromptBannerInfo | null;
+  targetThreadTitle?: string;
+  existingReportLabels?: string[];
   onClose: () => void;
   onImportContent: (params: {
     rawContent: string;
@@ -42,15 +44,18 @@ interface ImportReportModalProps {
 
 const SOURCE_OPTIONS: Array<{ id: ImportedSourceSystem | 'auto'; label: string }> = [
   { id: 'auto', label: 'Auto' },
-  { id: 'claude', label: 'Claude' },
-  { id: 'chatgpt', label: 'ChatGPT' },
   { id: 'gemini', label: 'Gemini' },
+  { id: 'chatgpt', label: 'ChatGPT' },
+  { id: 'claude', label: 'Claude' },
+  { id: 'copilot', label: 'Copilot' },
   { id: 'other', label: 'Other' },
 ];
 
 export const ImportReportModal: React.FC<ImportReportModalProps> = ({
   isOpen,
   copiedPromptInfo,
+  targetThreadTitle,
+  existingReportLabels,
   onClose,
   onImportContent,
 }) => {
@@ -172,12 +177,14 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({
         <div className="px-5 py-4 border-b border-slate-900/10 dark:border-white/10 bg-slate-900/[0.02] dark:bg-white/[0.025] flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-[#111827] dark:text-[#EDEFF5] truncate">
-              Import External Report
+              {targetThreadTitle ? 'Add Report to Thread' : 'Import External Report'}
             </h2>
             <p className="text-xs text-slate-600 dark:text-[#98A0B2] mt-0.5 truncate">
-              {copiedPromptInfo
-                ? 'Run the copied prompt in Claude or ChatGPT, then upload the .md report here.'
-                : 'Upload a saved .md or .html report generated in Claude or ChatGPT.'}
+              {targetThreadTitle
+                ? `Add another provider report (ChatGPT, Claude, Gemini, Copilot) to "${targetThreadTitle}".`
+                : copiedPromptInfo
+                ? 'Run the copied prompt in ChatGPT, Claude, Gemini, or Copilot, then upload the .md report here.'
+                : 'Upload a saved .md or .html report generated in ChatGPT, Claude, Gemini, or Copilot.'}
             </p>
           </div>
           <button
@@ -205,7 +212,7 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-emerald-800/90 dark:text-emerald-200/85 leading-relaxed">
-                Includes full Natal Baseline, Past Transits, Past Event Narrative, Future Transits, and Future Question. Paste it into ChatGPT or Claude, save/export the output as <span className="font-mono font-semibold">.md</span>, and upload it below.
+                Includes full Natal Baseline, Past Transits, Past Event Narrative, Future Transits, and Future Question. Paste it into ChatGPT, Claude, Gemini, or Copilot, upload the first <span className="font-mono font-semibold">.md</span> report below, and add additional provider reports one by one inside the thread.
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -241,12 +248,23 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({
             </div>
           )}
 
+          {targetThreadTitle && existingReportLabels && existingReportLabels.length > 0 && (
+            <div className="rounded-xl border border-slate-900/10 dark:border-white/10 bg-slate-900/[0.03] dark:bg-white/[0.03] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="text-slate-600 dark:text-[#98A0B2]">
+                Already in this thread:
+              </span>
+              <span className="font-mono font-medium text-[#9A6712] dark:text-[#D4A853]">
+                {existingReportLabels.join(' · ')}
+              </span>
+            </div>
+          )}
+
           {/* Source System Selector */}
           <div className="space-y-1.5">
             <label className="block text-[11px] font-medium text-slate-600 dark:text-[#98A0B2]">
-              Source System
+              Source Provider
             </label>
-            <div className="grid grid-cols-5 gap-1 p-1 rounded-xl border border-slate-900/10 dark:border-white/10 bg-slate-900/[0.035] dark:bg-white/[0.03]">
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 p-1 rounded-xl border border-slate-900/10 dark:border-white/10 bg-slate-900/[0.035] dark:bg-white/[0.03]">
               {SOURCE_OPTIONS.map((opt) => {
                 const active = sourceChoice === opt.id;
                 return (
@@ -267,27 +285,29 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({
             </div>
           </div>
 
-          {/* Optional Custom Thread Title */}
-          <div className="space-y-1.5">
-            <label
-              htmlFor="import-thread-title"
-              className="block text-[11px] font-medium text-slate-600 dark:text-[#98A0B2]"
-            >
-              Thread Title (optional)
-            </label>
-            <input
-              id="import-thread-title"
-              type="text"
-              value={customTitle}
-              onChange={(e) => setCustomTitle(e.target.value)}
-              placeholder={
-                copiedPromptInfo?.suggestedTitle
-                  ? `Default: ${copiedPromptInfo.suggestedTitle}`
-                  : 'Auto-detect from card, heading, or filename'
-              }
-              className="w-full bg-white/85 dark:bg-white/[0.04] border border-slate-900/12 dark:border-white/12 focus:border-[#B47B1E] dark:focus:border-[#D4A853] rounded-xl px-3 py-2 text-xs text-[#111827] dark:text-[#EDEFF5] placeholder-slate-400 dark:placeholder-[#5B6273] outline-none transition-colors"
-            />
-          </div>
+          {/* Optional Custom Thread Title (only when creating a new imported thread) */}
+          {!targetThreadTitle && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="import-thread-title"
+                className="block text-[11px] font-medium text-slate-600 dark:text-[#98A0B2]"
+              >
+                Thread Title (optional)
+              </label>
+              <input
+                id="import-thread-title"
+                type="text"
+                value={customTitle}
+                onChange={(e) => setCustomTitle(e.target.value)}
+                placeholder={
+                  copiedPromptInfo?.suggestedTitle
+                    ? `Default: ${copiedPromptInfo.suggestedTitle}`
+                    : 'Auto-detect from card, heading, or filename'
+                }
+                className="w-full bg-white/85 dark:bg-white/[0.04] border border-slate-900/12 dark:border-white/12 focus:border-[#B47B1E] dark:focus:border-[#D4A853] rounded-xl px-3 py-2 text-xs text-[#111827] dark:text-[#EDEFF5] placeholder-slate-400 dark:placeholder-[#5B6273] outline-none transition-colors"
+              />
+            </div>
+          )}
 
           {/* Drag & Drop Upload Zone */}
           <div

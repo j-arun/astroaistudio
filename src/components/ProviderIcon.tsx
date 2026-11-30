@@ -117,6 +117,38 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
     );
   }
 
+  if (importedSource === 'copilot') {
+    const label = model ? `Copilot (Imported) · ${model}` : 'Copilot (Imported)';
+    return (
+      <span
+        title={label}
+        aria-label={label}
+        className="inline-flex items-center justify-center shrink-0"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          className={className}
+        >
+          <path
+            d="M17.2 4.5c-1.8 0-3.1 1-3.7 2.5L12 10.7 10.5 7C9.9 5.5 8.6 4.5 6.8 4.5 4.4 4.5 2.5 6.5 2.5 9.3c0 1.4.4 2.7 1.1 3.7-1.1.9-1.6 2.1-1.6 3.4 0 2.1 1.7 3.6 4 3.6 2.2 0 3.7-1.1 4.6-3l1.4-3.1 1.4 3.1c.9 1.9 2.4 3 4.6 3 2.3 0 4-1.5 4-3.6 0-1.3-.5-2.5-1.6-3.4.7-1 1.1-2.3 1.1-3.7 0-2.8-1.9-4.8-4.3-4.8Z"
+            fill="#2563EB"
+            opacity="0.22"
+          />
+          <path
+            d="M10.4 6.6C9.8 5.3 8.6 4.5 7 4.5 4.6 4.5 2.8 6.4 2.8 9.1c0 1.6.6 3 1.5 4h5.1l2-4.7c-.2-.6-.5-1.2-1-1.8Zm3.2 0c.6-1.3 1.8-2.1 3.4-2.1 2.4 0 4.2 1.9 4.2 4.6 0 1.6-.6 3-1.5 4h-5.1l-2-4.7c.2-.6.5-1.2 1-1.8Z"
+            fill="#0EA5E9"
+          />
+          <path
+            d="M9.7 12.7H3.6c-.9.8-1.4 1.9-1.4 3.1 0 2 1.6 3.5 3.8 3.5 2.1 0 3.6-1.1 4.4-3l1.6-3.6H9.7Zm4.6 0 1.6 3.6c.8 1.9 2.3 3 4.4 3 2.2 0 3.8-1.5 3.8-3.5 0-1.2-.5-2.3-1.4-3.1h-8.4Z"
+            fill="#2563EB"
+          />
+        </svg>
+      </span>
+    );
+  }
+
   if (importedSource === 'other') {
     const label = model ? `Imported Report · ${model}` : 'Imported Report';
     return (

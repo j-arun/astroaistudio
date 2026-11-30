@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   ArrowRight,
@@ -7,11 +7,20 @@ import {
   CalendarClock,
   Code2,
   Layers,
+  Plus,
   RotateCw,
   Send,
   Sparkles,
+  X,
 } from 'lucide-react';
-import { AstroThread, GrahaTimelineData, LlmProvider } from '../types/astro';
+import {
+  AstroThread,
+  CardReading,
+  GrahaTimelineData,
+  ImportedProviderReport,
+  ImportedSourceSystem,
+  LlmProvider,
+} from '../types/astro';
 import {
   MONTH_YEAR_OPTIONS,
   formatMonthRangeLabel,
@@ -34,12 +43,19 @@ interface OpenedCardSpreadProps {
   onUpdateFutureWindow: (startMonth: string, endMonth: string) => Promise<boolean>;
   isBuildingTimeline: boolean;
   timelineBuildError: string | null;
-  onRetryTimelineBuild: (cardId?: string, sourceTab?: 'primary' | 'private') => void;
+  onRetryTimelineBuild: (
+    cardId?: string,
+    sourceTab?: 'primary' | 'private',
+    reportId?: string
+  ) => void;
   onApplyManualTimelineJson?: (
     cardId: string,
     sourceTab: 'primary' | 'private',
-    data: GrahaTimelineData
+    data: GrahaTimelineData,
+    reportId?: string
   ) => void;
+  onOpenAddImportedReport?: () => void;
+  onRemoveImportedReport?: (reportId: string) => void;
 }
 
 function renderInlineBold(text: string): React.ReactNode {
@@ -142,8 +158,11 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
   timelineBuildError,
   onRetryTimelineBuild,
   onApplyManualTimelineJson,
+  onOpenAddImportedReport,
+  onRemoveImportedReport,
 }) => {
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [selectedReportId, setSelectedReportId] = useState<string>('');
   const [draftMessage, setDraftMessage] = useState('');
   const [reasoningModalOpen, setReasoningModalOpen] = useState(false);
   const [showRawImportedSource, setShowRawImportedSource] = useState(false);
@@ -153,13 +172,75 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
   const [draftFutureStart, setDraftFutureStart] = useState(thread.futureWindow.startMonth);
   const [draftFutureEnd, setDraftFutureEnd] = useState(thread.futureWindow.endMonth);
 
+  const isImportedThread = Boolean(thread.isImported);
+
+  const importedReports: ImportedProviderReport[] = useMemo(() => {
+    if (!isImportedThread) return [];
+    if (thread.importedReports && thread.importedReports.length > 0) {
+      return thread.importedReports;
+    }
+    const fallbackSource: ImportedSourceSystem = thread.importedSource || 'other';
+    const fallbackLabel =
+      fallbackSource === 'claude'
+        ? 'Claude'
+        : fallbackSource === 'chatgpt'
+        ? 'ChatGPT'
+        : fallbackSource === 'gemini'
+        ? 'Gemini'
+        : fallbackSource === 'copilot'
+        ? 'Copilot'
+        : 'External';
+    const leadReading: CardReading = thread.cards[0]?.reading || {
+      verdictSummary: thread.overallSynthesis || '',
+      planetaryTriggers: '',
+      timingWindow: '',
+      guidance: '',
+    };
+    return [
+      {
+        id: `legacy-${thread.id}`,
+        source: fallbackSource,
+        label: fallbackLabel,
+        fileName: thread.importedFileName,
+        format: thread.importFormat,
+        rawContent: thread.importedRawContent,
+        overallSynthesis: thread.overallSynthesis,
+        reading: leadReading,
+        extraSections: thread.importedSections,
+        importedAt: thread.submittedAt || thread.createdAt,
+      },
+    ];
+  }, [isImportedThread, thread]);
+
+  const prevReportIdsRef = useRef<string[]>([]);
+  const prevThreadIdRef = useRef<string>(thread.id);
+
   useEffect(() => {
     setSelectedIndex(0);
     setIsEditingFuture(false);
     setShowRawImportedSource(false);
     setDraftFutureStart(thread.futureWindow.startMonth);
     setDraftFutureEnd(thread.futureWindow.endMonth);
+    prevThreadIdRef.current = thread.id;
+    const ids = importedReports.map((r) => r.id);
+    prevReportIdsRef.current = ids;
+    setSelectedReportId(ids[0] || '');
   }, [thread.id]);
+
+  useEffect(() => {
+    if (prevThreadIdRef.current !== thread.id) return;
+    const currentIds = importedReports.map((r) => r.id);
+    const addedId = currentIds.find((id) => !prevReportIdsRef.current.includes(id));
+    if (addedId) {
+      setSelectedReportId(addedId);
+      setShowRawImportedSource(false);
+    } else if (selectedReportId && !currentIds.includes(selectedReportId)) {
+      setSelectedReportId(currentIds[0] || '');
+    } else if (!selectedReportId && currentIds.length > 0) {
+      setSelectedReportId(currentIds[0]);
+    }
+    prevReportIdsRef.current = currentIds;
+  }, [importedReports, selectedReportId, thread.id]);
 
   useEffect(() => {
     setDraftFutureStart(thread.futureWindow.startMonth);
@@ -183,20 +264,42 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
   const activeTheme = activeCard ? getCardTheme(activeCard.domain) : null;
   const ActiveDomainIcon = activeTheme?.icon;
 
-  const isImportedThread = Boolean(thread.isImported);
+  const activeImportedReport: ImportedProviderReport | null = isImportedThread
+    ? importedReports.find((r) => r.id === selectedReportId) || importedReports[0] || null
+    : null;
 
-  const activeSynthesis = thread.overallSynthesis;
-  const activeReading = activeCard?.reading;
+  const activeSynthesis = isImportedThread
+    ? activeImportedReport?.overallSynthesis ?? thread.overallSynthesis
+    : thread.overallSynthesis;
+  const activeReading = isImportedThread
+    ? activeImportedReport?.reading ?? activeCard?.reading
+    : activeCard?.reading;
+  const activeExtraSections = isImportedThread
+    ? activeImportedReport?.extraSections ?? thread.importedSections
+    : undefined;
+  const activeRawContent = isImportedThread
+    ? activeImportedReport?.rawContent ?? thread.importedRawContent
+    : undefined;
+  const activeFormat = isImportedThread
+    ? activeImportedReport?.format ?? thread.importFormat ?? 'md'
+    : 'md';
+  const activeFileName = isImportedThread
+    ? activeImportedReport?.fileName ?? thread.importedFileName
+    : undefined;
+  const activeImportedSource = isImportedThread
+    ? activeImportedReport?.source ?? thread.importedSource
+    : undefined;
+
+  const importedSourceDisplayMap: Record<ImportedSourceSystem, string> = {
+    claude: 'Claude (Imported)',
+    chatgpt: 'ChatGPT (Imported)',
+    gemini: 'Gemini (Imported)',
+    copilot: 'Copilot (Imported)',
+    other: 'External Report',
+  };
 
   const predictedModelName = isImportedThread
-    ? thread.primaryModel ||
-      (thread.importedSource === 'claude'
-        ? 'Claude (Imported)'
-        : thread.importedSource === 'chatgpt'
-        ? 'ChatGPT (Imported)'
-        : thread.importedSource === 'gemini'
-        ? 'Gemini (Imported)'
-        : 'External Report')
+    ? (activeImportedSource ? importedSourceDisplayMap[activeImportedSource] : thread.primaryModel || 'External Report')
     : thread.primaryModel ||
       activeReading?.grahaTimeline?.generatedByModel ||
       primaryTabLabel;
@@ -226,6 +329,73 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
 
   return (
     <div className="space-y-6 pb-6">
+      {/* Multi-Provider Reports Bar (for Imported Threads) */}
+      {isImportedThread && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-900/10 dark:border-white/12 bg-white/75 dark:bg-white/[0.035] backdrop-blur-xl px-3.5 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_8px_24px_rgba(15,23,42,0.05)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_12px_28px_rgba(0,0,0,0.28)]">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-[#8E95A5] mr-1">
+              Reports ({importedReports.length}):
+            </span>
+            {importedReports.map((rep) => {
+              const isSelected = activeImportedReport?.id === rep.id;
+              return (
+                <div
+                  key={rep.id}
+                  className={`inline-flex items-center rounded-xl border transition-all ${
+                    isSelected
+                      ? 'border-[#B47B1E]/55 dark:border-[#D4A853]/60 bg-[#D4A853]/18 dark:bg-[#D4A853]/15 text-[#111827] dark:text-[#EDEFF5] shadow-sm'
+                      : 'border-slate-900/10 dark:border-white/10 bg-white/60 dark:bg-white/[0.03] hover:bg-white dark:hover:bg-white/[0.07] text-slate-700 dark:text-[#C8CEDB]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedReportId(rep.id);
+                      setShowRawImportedSource(false);
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-medium inline-flex items-center gap-1.5"
+                    title={rep.fileName ? `${rep.label} · ${rep.fileName}` : rep.label}
+                  >
+                    <ProviderIcon
+                      importedSource={rep.source}
+                      model={rep.label}
+                      className="w-3.5 h-3.5"
+                    />
+                    <span>{rep.label}</span>
+                  </button>
+                  {importedReports.length > 1 && onRemoveImportedReport && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveImportedReport(rep.id);
+                      }}
+                      title={`Remove ${rep.label} report tab`}
+                      aria-label={`Remove ${rep.label} report tab`}
+                      className="pr-2 pl-0.5 py-1.5 text-slate-400 hover:text-red-600 dark:text-[#7D8596] dark:hover:text-red-400 transition-colors"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {onOpenAddImportedReport && (
+            <button
+              type="button"
+              onClick={onOpenAddImportedReport}
+              title="Upload an additional ChatGPT, Claude, Gemini, or Copilot report into this thread"
+              className="px-3 py-1.5 rounded-xl bg-[#D4A853] hover:bg-[#DFB96B] text-[#111318] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 shadow-[0_4px_14px_rgba(212,168,83,0.25)]"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Report</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Macro Realistic Outlook Header (Unified for Normal & Imported Threads) */}
       <div className="rounded-2xl border border-slate-900/10 dark:border-white/12 bg-white/80 dark:bg-white/[0.04] backdrop-blur-2xl shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_12px_32px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_16px_40px_rgba(0,0,0,0.34)] p-4 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-[#8E95A5]">
@@ -248,11 +418,11 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
             <span className="tabular-nums">
               {thread.cards.length} {thread.cards.length === 1 ? 'Card' : 'Cards'}
             </span>
-            {isImportedThread && thread.importedFileName && (
+            {isImportedThread && activeFileName && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono truncate max-w-[180px]" title={thread.importedFileName}>
-                  {thread.importedFileName}
+                <span className="font-mono truncate max-w-[180px]" title={activeFileName}>
+                  {activeFileName}
                 </span>
               </>
             )}
@@ -263,8 +433,8 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
             className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-600 dark:text-[#B9C0D0] whitespace-nowrap shrink-0 ml-auto"
           >
             <ProviderIcon
-              provider={primaryProvider}
-              importedSource={isImportedThread ? thread.importedSource : undefined}
+              provider={isImportedThread ? undefined : primaryProvider}
+              importedSource={isImportedThread ? activeImportedSource : undefined}
               model={predictedModelName}
               className="w-3.5 h-3.5"
             />
@@ -461,10 +631,10 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
                       )}
 
                       {isImportedThread &&
-                        thread.importedSections &&
-                        thread.importedSections.length > 0 && (
+                        activeExtraSections &&
+                        activeExtraSections.length > 0 && (
                           <div className="border-t border-slate-900/10 dark:border-white/10 pt-3 space-y-3">
-                            {thread.importedSections.map((sec, idx) => (
+                            {activeExtraSections.map((sec, idx) => (
                               <div key={`${sec.heading}-${idx}`} className="space-y-1">
                                 <h4 className="text-xs font-semibold text-[#111827] dark:text-[#EDEFF5]">
                                   {sec.heading}
@@ -485,7 +655,7 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
 
               {/* Actions below the card: Optional View Uploaded Source + Astrological Reasoning */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                {isImportedThread && thread.importedRawContent ? (
+                {isImportedThread && activeRawContent ? (
                   <button
                     type="button"
                     onClick={() => setShowRawImportedSource((v) => !v)}
@@ -495,7 +665,7 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
                     <span>
                       {showRawImportedSource
                         ? 'Hide Uploaded File'
-                        : `View Uploaded ${(thread.importFormat || 'md').toUpperCase()}`}
+                        : `View Uploaded ${activeFormat.toUpperCase()}`}
                     </span>
                   </button>
                 ) : (
@@ -519,10 +689,10 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
                 )}
               </div>
 
-              {isImportedThread && showRawImportedSource && thread.importedRawContent && (
+              {isImportedThread && showRawImportedSource && activeRawContent && (
                 <div className="rounded-2xl border border-slate-900/10 dark:border-white/10 bg-slate-900/[0.04] dark:bg-black/30 p-4">
                   <pre className="max-h-96 overflow-y-auto text-[11px] font-mono leading-relaxed text-slate-700 dark:text-[#C8CEDB] whitespace-pre-wrap break-words">
-                    {thread.importedRawContent}
+                    {activeRawContent}
                   </pre>
                 </div>
               )}
@@ -764,9 +934,16 @@ export const OpenedCardSpread: React.FC<OpenedCardSpreadProps> = ({
           futureLabel={futureLabel}
           isBuildingTimeline={isBuildingTimeline}
           timelineError={timelineBuildError}
-          onRetryTimeline={() => onRetryTimelineBuild(activeCard.id, 'primary')}
+          onRetryTimeline={() =>
+            onRetryTimelineBuild(activeCard.id, 'primary', activeImportedReport?.id)
+          }
           onApplyManualJson={(data) =>
-            onApplyManualTimelineJson?.(activeCard.id, 'primary', data)
+            onApplyManualTimelineJson?.(
+              activeCard.id,
+              'primary',
+              data,
+              activeImportedReport?.id
+            )
           }
         />
       )}

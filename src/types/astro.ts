@@ -135,11 +135,24 @@ export interface ThreadMessage {
   timestamp: string;
 }
 
-export type ImportedSourceSystem = 'claude' | 'chatgpt' | 'gemini' | 'other';
+export type ImportedSourceSystem = 'claude' | 'chatgpt' | 'gemini' | 'copilot' | 'other';
 
 export interface ImportedReportSection {
   heading: string;
   content: string;
+}
+
+export interface ImportedProviderReport {
+  id: string;
+  source: ImportedSourceSystem;
+  label: string;
+  fileName?: string;
+  format?: 'md' | 'html' | 'txt' | 'json';
+  rawContent?: string;
+  overallSynthesis?: string;
+  reading: CardReading;
+  extraSections?: ImportedReportSection[];
+  importedAt: string;
 }
 
 export interface AstroThread {
@@ -154,6 +167,7 @@ export interface AstroThread {
   importedSource?: ImportedSourceSystem;
   importedRawContent?: string;
   importedSections?: ImportedReportSection[];
+  importedReports?: ImportedProviderReport[];
   createdAt: string;
   updatedAt?: string;
   submittedAt?: string;

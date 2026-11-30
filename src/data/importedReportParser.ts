@@ -3,6 +3,7 @@ import {
   CardDomain,
   CardReading,
   GrahaTimelineData,
+  ImportedProviderReport,
   ImportedReportSection,
   ImportedSourceSystem,
   MagicCard,
@@ -21,10 +22,12 @@ export interface ParseImportedReportOptions {
   defaultFutureWindow?: TransitWindow;
   stagedCards?: MagicCard[];
   preferStagedContext?: boolean;
+  existingReports?: ImportedProviderReport[];
 }
 
 export interface ParsedImportedReportResult {
   thread: AstroThread;
+  report: ImportedProviderReport;
   detectedFormat: ImportFileFormat;
   detectedSource: ImportedSourceSystem;
   matchedFields: string[];
@@ -292,8 +295,42 @@ function detectSourceSystem(
   const probe = `${fileName || ''}\n${text.slice(0, 1200)}`.toLowerCase();
   if (/\b(claude|anthropic|sonnet|opus|haiku|fable)\b/.test(probe)) return 'claude';
   if (/\b(chatgpt|openai|gpt-4|gpt-5|gpt4|gpt5|o1|o3|o4)\b/.test(probe)) return 'chatgpt';
+  if (/\b(copilot|microsoft copilot|bing chat)\b/.test(probe)) return 'copilot';
   if (/\b(gemini|google ai)\b/.test(probe)) return 'gemini';
   return 'other';
+}
+
+export function getImportedSourceDisplayName(source: ImportedSourceSystem): string {
+  switch (source) {
+    case 'claude':
+      return 'Claude';
+    case 'chatgpt':
+      return 'ChatGPT';
+    case 'gemini':
+      return 'Gemini';
+    case 'copilot':
+      return 'Copilot';
+    default:
+      return 'External';
+  }
+}
+
+export function buildImportedReportTabLabel(
+  source: ImportedSourceSystem,
+  existingReports: ImportedProviderReport[] = []
+): string {
+  const base = getImportedSourceDisplayName(source);
+  const existingLabels = new Set(
+    existingReports.map((r) => r.label.trim().toLowerCase())
+  );
+  if (!existingLabels.has(base.toLowerCase())) {
+    return base;
+  }
+  let idx = 2;
+  while (existingLabels.has(`${base} (${idx})`.toLowerCase())) {
+    idx += 1;
+  }
+  return `${base} (${idx})`;
 }
 
 function cleanFileTitle(fileName?: string): string {
@@ -708,6 +745,7 @@ export function parseImportedReport(
     claude: 'Claude (Imported)',
     chatgpt: 'ChatGPT (Imported)',
     gemini: 'Gemini (Imported)',
+    copilot: 'Copilot (Imported)',
     other: 'External Report',
   };
 
@@ -734,6 +772,19 @@ export function parseImportedReport(
   const inferredDomain =
     stagedLeadCard?.domain || inferDomain(`${resolvedTitle}\n${verdictSummary}\n${planetaryTriggers}`);
   const nowIso = new Date().toISOString();
+
+  const report: ImportedProviderReport = {
+    id: `report-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    source: detectedSource,
+    label: buildImportedReportTabLabel(detectedSource, options.existingReports),
+    fileName: options.fileName || undefined,
+    format: detectedFormat,
+    rawContent: trimmedRaw,
+    overallSynthesis,
+    reading,
+    extraSections: extraSections.length > 0 ? extraSections : undefined,
+    importedAt: nowIso,
+  };
 
   const finalCards: MagicCard[] = stagedCards
     ? stagedCards.map((c, idx) => ({
@@ -765,6 +816,7 @@ export function parseImportedReport(
     importedSource: detectedSource,
     importedRawContent: trimmedRaw,
     importedSections: extraSections.length > 0 ? extraSections : undefined,
+    importedReports: [report],
     createdAt: nowIso,
     submittedAt: nowIso,
     updatedAt: nowIso,
@@ -797,6 +849,7 @@ export function parseImportedReport(
 
   return {
     thread,
+    report,
     detectedFormat,
     detectedSource,
     matchedFields,
