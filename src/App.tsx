@@ -227,6 +227,22 @@ function normalizeThread(thread: AstroThread): AstroThread {
   };
 }
 
+function doesThreadBelongToProfile(
+  thread: AstroThread,
+  profile: AstroProfile,
+  knownProfileIds: Set<string>
+): boolean {
+  if (thread.profileId) {
+    if (thread.profileId === profile.id) return true;
+    // Thread is explicitly owned by another existing profile -> never show under this profile
+    if (knownProfileIds.has(thread.profileId)) return false;
+  }
+  // Orphaned/legacy thread without an active profileId: only match on explicit personId
+  const profilePid = (profile.personId || '').trim().toUpperCase();
+  const threadPid = (thread.personId || '').trim().toUpperCase();
+  return Boolean(profilePid && threadPid && threadPid === profilePid);
+}
+
 function scoreThreadCompleteness(t: AstroThread): number {
   let score = 0;
   if (t.step === 'reading') score += 20;
@@ -526,9 +542,16 @@ export default function App() {
         null;
       setActiveProfileId(selectedProfile?.id || '');
 
-      const matchedSavedThread = rememberedThreadId
+      const knownIdsAtBoot = new Set(cleanedProfiles.map((p) => p.id));
+      const candidateSavedThread = rememberedThreadId
         ? mergedThreads.find((t) => t.id === rememberedThreadId)
         : undefined;
+      const matchedSavedThread =
+        candidateSavedThread &&
+        (!selectedProfile ||
+          doesThreadBelongToProfile(candidateSavedThread, selectedProfile, knownIdsAtBoot))
+          ? candidateSavedThread
+          : undefined;
 
       if (matchedSavedThread) {
         setActiveThread(matchedSavedThread);
@@ -635,22 +658,18 @@ export default function App() {
     [activeProfile]
   );
 
+  const knownProfileIds = useMemo(
+    () => new Set(profiles.map((p) => p.id)),
+    [profiles]
+  );
+
   const profileThreads = useMemo(() => {
-    if (showAllProfiles || !activeProfile) return savedThreads;
-    const knownProfileIds = new Set(profiles.map((p) => p.id));
-    const activePidUpper = (activeProfile.personId || '').trim().toUpperCase();
-    return savedThreads.filter(
-      (t) =>
-        t.profileId === activeProfile.id ||
-        Boolean(
-          activePidUpper &&
-            t.personId &&
-            t.personId.trim().toUpperCase() === activePidUpper
-        ) ||
-        !t.profileId ||
-        !knownProfileIds.has(t.profileId)
+    if (showAllProfiles) return savedThreads;
+    if (!activeProfile) return [];
+    return savedThreads.filter((t) =>
+      doesThreadBelongToProfile(t, activeProfile, knownProfileIds)
     );
-  }, [savedThreads, activeProfile, profiles, showAllProfiles]);
+  }, [savedThreads, activeProfile, knownProfileIds, showAllProfiles]);
 
   const normalThreads = useMemo(
     () => profileThreads.filter((t) => !t.isImported),
@@ -878,6 +897,8 @@ export default function App() {
   };
 
   const resetThreadFlow = (profile: AstroProfile | null) => {
+    activeImportBatchThreadRef.current = null;
+    setImportTargetThreadId(null);
     setActiveThread(createInitialDraftThread(profile));
     setPastSet(false);
     setFutureSet(false);
@@ -911,7 +932,7 @@ export default function App() {
     persistConfig(nextConfig);
     setActiveProfileId(updated.id);
     setShowAllProfiles(false);
-    if (!exists || !activeProfile) {
+    if (!exists || !activeProfile || updated.id !== activeProfile.id) {
       resetThreadFlow(updated);
     }
   };
@@ -940,11 +961,21 @@ export default function App() {
 
   const handleSelectSavedThread = (thread: AstroThread) => {
     const normalized = normalizeThread(thread);
-    if (normalized.profileId) {
-      const owner = profilesRef.current.find((p) => p.id === normalized.profileId);
-      if (owner && owner.id !== activeProfileId) {
-        setActiveProfileId(owner.id);
-      }
+    const knownIds = new Set(profilesRef.current.map((p) => p.id));
+    const owner =
+      (normalized.profileId &&
+        profilesRef.current.find((p) => p.id === normalized.profileId)) ||
+      ((!normalized.profileId || !knownIds.has(normalized.profileId)) &&
+      normalized.personId
+        ? profilesRef.current.find(
+            (p) =>
+              p.personId &&
+              p.personId.trim().toUpperCase() ===
+                normalized.personId!.trim().toUpperCase()
+          )
+        : undefined);
+    if (owner && owner.id !== activeProfileId) {
+      setActiveProfileId(owner.id);
     }
     const hasReading =
       normalized.step === 'reading' ||
@@ -1992,12 +2023,8 @@ export default function App() {
                 <div className="py-1 max-h-64 overflow-y-auto">
                   {profiles.map((p) => {
                     const pParsed = parseNatalDump(p.natalDump, p.name);
-                    const pThreadCount = savedThreads.filter(
-                      (t) =>
-                        t.profileId === p.id ||
-                        (p.personId &&
-                          t.personId &&
-                          t.personId.trim().toUpperCase() === p.personId.trim().toUpperCase())
+                    const pThreadCount = savedThreads.filter((t) =>
+                      doesThreadBelongToProfile(t, p, knownProfileIds)
                     ).length;
                     const isSelectedProfile = !showAllProfiles && p.id === activeProfile?.id;
                     return (
@@ -2034,7 +2061,11 @@ export default function App() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            setShowAllProfiles(false);
                             setActiveProfileId(p.id);
+                            if (p.id !== activeProfile?.id) {
+                              resetThreadFlow(p);
+                            }
                             setProfileMenuOpen(false);
                             setModalMode('edit');
                           }}
