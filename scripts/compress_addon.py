@@ -47,6 +47,11 @@ def _load_compressor_module():
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8")
+
     tokenizer_backend = _ensure_tokenizer_shim()
     mod = _load_compressor_module()
 
@@ -83,7 +88,7 @@ def main():
         "tokenizerBackend": tokenizer_backend,
         "removedCategories": removed_categories,
     }
-    sys.stdout.write(json.dumps(result, ensure_ascii=False))
+    sys.stdout.write(json.dumps(result, ensure_ascii=True))
 
 
 if __name__ == "__main__":

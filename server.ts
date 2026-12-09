@@ -2,6 +2,7 @@ import express from 'express';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import http from 'http';
+import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
 import { createServer as createViteServer } from 'vite';
@@ -267,39 +268,75 @@ interface PythonCompressOutput {
   }>;
 }
 
-async function runPythonPromptCompressor(rawPromptText: string): Promise<PythonCompressOutput> {
-  const runnerPath = path.resolve(process.cwd(), 'scripts', 'compress_addon.py');
-  if (!fs.existsSync(runnerPath)) {
-    throw new Error('Standalone Python compressor wrapper scripts/compress_addon.py not found.');
-  }
+interface PythonCandidate {
+  cmd: string;
+  prefixArgs: string[];
+}
 
+function getPythonCandidates(): PythonCandidate[] {
+  const envPython = process.env.PYTHON_BIN?.trim();
+  const candidates: PythonCandidate[] = [];
+  if (envPython) {
+    candidates.push({ cmd: envPython, prefixArgs: [] });
+  }
+  if (process.platform === 'win32') {
+    candidates.push(
+      { cmd: 'py', prefixArgs: ['-3'] },
+      { cmd: 'python', prefixArgs: [] },
+      { cmd: 'python3', prefixArgs: [] }
+    );
+  } else {
+    candidates.push(
+      { cmd: 'python3', prefixArgs: [] },
+      { cmd: 'python', prefixArgs: [] }
+    );
+  }
+  return candidates;
+}
+
+function runPythonCandidate(
+  candidate: PythonCandidate,
+  runnerPath: string,
+  inputPath: string
+): Promise<PythonCompressOutput> {
   return new Promise<PythonCompressOutput>((resolve, reject) => {
-    const child = spawn('python3', [runnerPath, '-'], {
+    const child = spawn(candidate.cmd, [...candidate.prefixArgs, runnerPath, inputPath], {
       cwd: process.cwd(),
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        PYTHONUTF8: '1',
+        PYTHONIOENCODING: 'utf-8',
+      },
     });
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let settled = false;
 
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        child.kill('SIGKILL');
-        reject(new Error('Python prompt compressor timed out after 15s.'));
-      }
-    }, 15000);
-
-    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
-    child.on('error', (err) => {
+    const finishError = (err: Error) => {
       clearTimeout(timer);
       if (!settled) {
         settled = true;
         reject(err);
       }
-    });
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore kill error if process already exited
+      }
+      finishError(new Error(`Python prompt compressor (${candidate.cmd}) timed out after 15s.`));
+    }, 15000);
+
+    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+    child.stdout.on('error', (err) => finishError(err));
+    child.stderr.on('error', (err) => finishError(err));
+    child.on('error', (err) => finishError(err));
 
     child.on('close', (code) => {
       clearTimeout(timer);
@@ -308,7 +345,15 @@ async function runPythonPromptCompressor(rawPromptText: string): Promise<PythonC
       const stdoutStr = Buffer.concat(stdoutChunks).toString('utf-8').trim();
       const stderrStr = Buffer.concat(stderrChunks).toString('utf-8').trim();
       if (code !== 0) {
-        reject(new Error(stderrStr || `Python compressor exited with code ${code}`));
+        reject(
+          new Error(
+            stderrStr || `Python compressor (${candidate.cmd}) exited with code ${code}`
+          )
+        );
+        return;
+      }
+      if (!stdoutStr) {
+        reject(new Error(`Python compressor (${candidate.cmd}) returned empty output.`));
         return;
       }
       try {
@@ -327,10 +372,44 @@ async function runPythonPromptCompressor(rawPromptText: string): Promise<PythonC
         );
       }
     });
-
-    child.stdin.write(rawPromptText, 'utf-8');
-    child.stdin.end();
   });
+}
+
+async function runPythonPromptCompressor(rawPromptText: string): Promise<PythonCompressOutput> {
+  const runnerPath = path.resolve(process.cwd(), 'scripts', 'compress_addon.py');
+  if (!fs.existsSync(runnerPath)) {
+    throw new Error('Standalone Python compressor wrapper scripts/compress_addon.py not found.');
+  }
+
+  const tempInputPath = path.join(
+    os.tmpdir(),
+    `astro-compress-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`
+  );
+  fs.writeFileSync(tempInputPath, rawPromptText, 'utf-8');
+
+  try {
+    const candidates = getPythonCandidates();
+    const errors: string[] = [];
+    for (const candidate of candidates) {
+      try {
+        return await runPythonCandidate(candidate, runnerPath, tempInputPath);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        errors.push(`${candidate.cmd}${candidate.prefixArgs.length ? ' ' + candidate.prefixArgs.join(' ') : ''}: ${msg}`);
+      }
+    }
+    throw new Error(
+      `Unable to execute Python prompt compressor. Tried ${errors.join(' | ')}`
+    );
+  } finally {
+    try {
+      if (fs.existsSync(tempInputPath)) {
+        fs.unlinkSync(tempInputPath);
+      }
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
 }
 
 function resolveFableApiKey(cfg: PersistedConfig): string {
