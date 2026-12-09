@@ -20,8 +20,8 @@ def _ensure_tokenizer_shim() -> str:
     if has_tiktoken:
         return "tiktoken"
 
-    # Provide lightweight deterministic proxy matching cl100k-style BPE granularity (~4 chars / word+punct units)
-    token_re = re.compile(r"[A-Za-z]{1,6}|\d{1,3}|[^\sA-Za-z\d]|\s+")
+    # Provide lightweight deterministic proxy matching cl100k-style BPE granularity (leading-space merged word/number/punct runs)
+    token_re = re.compile(r" ?[A-Za-z]{1,7}| ?\d{1,3}| ?[^\sA-Za-z\d]+|\s+")
 
     class _FallbackEncoding:
         def encode(self, text: str):

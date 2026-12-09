@@ -107,10 +107,18 @@ export const SubmitPromptModeModal: React.FC<SubmitPromptModeModalProps> = ({
 
                 <div className="rounded-xl border border-slate-900/10 dark:border-white/10 bg-white/75 dark:bg-black/25 px-3 py-2 text-[11px] font-mono tabular-nums text-slate-700 dark:text-[#C8CEDB] space-y-0.5">
                   <div>
-                    Chars: <span className="font-semibold">{originalCharCount.toLocaleString()}</span>
+                    Chars:{' '}
+                    <span className="font-semibold">
+                      {(stats?.originalChars ?? originalCharCount).toLocaleString()}
+                    </span>
                   </div>
                   <div>
-                    Tokens: <span className="font-semibold">~{originalTokenEstimate.toLocaleString()}</span>
+                    Tokens:{' '}
+                    <span className="font-semibold">
+                      {stats
+                        ? stats.originalTokens.toLocaleString()
+                        : `~${originalTokenEstimate.toLocaleString()}`}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -173,13 +181,18 @@ export const SubmitPromptModeModal: React.FC<SubmitPromptModeModalProps> = ({
                         <span>
                           Tokens: <span className="font-semibold text-emerald-700 dark:text-emerald-300">{stats.sentTokens.toLocaleString()}</span>
                         </span>
-                        {stats.roundTripVerified && (
+                        <span className="text-slate-500 dark:text-[#7D8596]">
+                          from {stats.originalTokens.toLocaleString()}
+                        </span>
+                      </div>
+                      {stats.roundTripVerified && (
+                        <div className="pt-0.5 flex items-center justify-end">
                           <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700 dark:text-emerald-300">
                             <CheckCircle2 className="w-3 h-3" />
                             <span>Lossless Verified</span>
                           </span>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <span>Ready to run Python cleanup on submit.</span>

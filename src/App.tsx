@@ -3227,9 +3227,9 @@ export default function App() {
         isOpen={submitModeModalOpen}
         providerLabel={apiConfig.llmProvider === 'fable' ? 'Fable' : 'Gemini'}
         cardTitle={activeThread.cards[0]?.title || activeThread.title || 'Magic Card'}
-        originalCharCount={fullConsultingPrompt?.fullCombinedPrompt.length || 0}
+        originalCharCount={fullConsultingPrompt?.userPrompt.length || 0}
         originalTokenEstimate={
-          Math.ceil((fullConsultingPrompt?.fullCombinedPrompt.length || 0) / 4)
+          Math.ceil((fullConsultingPrompt?.userPrompt.length || 0) / 4)
         }
         previewData={submitPreviewData}
         isLoadingPreview={isLoadingSubmitPreview}
