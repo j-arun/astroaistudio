@@ -977,8 +977,9 @@ async function startServer() {
   app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/profiles', (_req, res) => {
+    const fromDisk = fs.existsSync(PROFILES_FILE);
     const profiles = readJsonFile(PROFILES_FILE, null);
-    res.json({ profiles });
+    res.json({ profiles, fromDisk });
   });
 
   app.post('/api/profiles', (req, res) => {
@@ -991,9 +992,34 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.delete('/api/profiles/:id', (req, res) => {
+    const targetId = req.params.id;
+    const currentProfiles = readJsonFile<Array<{ id?: string; personId?: string }>>(PROFILES_FILE, []) || [];
+    const targetProfile = currentProfiles.find((p) => p?.id === targetId);
+    const remainingProfiles = currentProfiles.filter((p) => p?.id !== targetId);
+    const knownRemainingIds = new Set(remainingProfiles.map((p) => p?.id).filter(Boolean));
+    const targetPid = (targetProfile?.personId || '').trim().toUpperCase();
+
+    const currentThreads = readJsonFile<Array<{ id?: string; profileId?: string; personId?: string }>>(THREADS_FILE, []) || [];
+    const remainingThreads = currentThreads.filter((t) => {
+      if (!t) return false;
+      if (t.profileId === targetId) return false;
+      if ((!t.profileId || !knownRemainingIds.has(t.profileId)) && targetPid) {
+        const tPid = (t.personId || '').trim().toUpperCase();
+        if (tPid && tPid === targetPid) return false;
+      }
+      return true;
+    });
+
+    writeJsonFile(PROFILES_FILE, remainingProfiles);
+    writeJsonFile(THREADS_FILE, remainingThreads);
+    res.json({ ok: true, profiles: remainingProfiles, threads: remainingThreads });
+  });
+
   app.get('/api/threads', (_req, res) => {
+    const fromDisk = fs.existsSync(THREADS_FILE);
     const threads = readJsonFile(THREADS_FILE, []);
-    res.json({ threads });
+    res.json({ threads, fromDisk });
   });
 
   app.post('/api/threads', (req, res) => {
@@ -1004,6 +1030,66 @@ async function startServer() {
     }
     writeJsonFile(THREADS_FILE, threads);
     res.json({ ok: true });
+  });
+
+  app.delete('/api/threads/:id', (req, res) => {
+    const targetId = req.params.id;
+    const currentThreads = readJsonFile<Array<{ id?: string }>>(THREADS_FILE, []) || [];
+    const remainingThreads = currentThreads.filter((t) => t && t.id !== targetId);
+    writeJsonFile(THREADS_FILE, remainingThreads);
+    res.json({ ok: true, threads: remainingThreads });
+  });
+
+  app.post('/api/data/purge', (req, res) => {
+    const {
+      profileIds = [],
+      threadIds = [],
+      deleteAll = false,
+      deleteAllThreads = false,
+    } = (req.body || {}) as {
+      profileIds?: string[];
+      threadIds?: string[];
+      deleteAll?: boolean;
+      deleteAllThreads?: boolean;
+    };
+
+    if (deleteAll) {
+      writeJsonFile(PROFILES_FILE, []);
+      writeJsonFile(THREADS_FILE, []);
+      res.json({ ok: true, profiles: [], threads: [] });
+      return;
+    }
+
+    const delProfileSet = new Set(Array.isArray(profileIds) ? profileIds : []);
+    const delThreadSet = new Set(Array.isArray(threadIds) ? threadIds : []);
+
+    const currentProfiles = readJsonFile<Array<{ id?: string; personId?: string }>>(PROFILES_FILE, []) || [];
+    const deletedProfiles = currentProfiles.filter((p) => p?.id && delProfileSet.has(p.id));
+    const remainingProfiles = currentProfiles.filter((p) => p && (!p.id || !delProfileSet.has(p.id)));
+    const knownRemainingIds = new Set(remainingProfiles.map((p) => p?.id).filter(Boolean));
+    const deletedPersonIds = new Set(
+      deletedProfiles
+        .map((p) => (p?.personId || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+
+    const currentThreads = readJsonFile<Array<{ id?: string; profileId?: string; personId?: string }>>(THREADS_FILE, []) || [];
+    const remainingThreads = deleteAllThreads
+      ? []
+      : currentThreads.filter((t) => {
+          if (!t) return false;
+          if (t.id && delThreadSet.has(t.id)) return false;
+          if (t.profileId && delProfileSet.has(t.profileId)) return false;
+          if (!t.profileId || !knownRemainingIds.has(t.profileId)) {
+            const tPid = (t.personId || '').trim().toUpperCase();
+            if (tPid && deletedPersonIds.has(tPid)) return false;
+          }
+          return true;
+        });
+
+    writeJsonFile(PROFILES_FILE, remainingProfiles);
+    writeJsonFile(THREADS_FILE, remainingThreads);
+    res.json({ ok: true, profiles: remainingProfiles, threads: remainingThreads });
   });
 
   app.get('/api/config', (_req, res) => {

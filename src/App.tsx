@@ -435,6 +435,8 @@ export default function App() {
     const loadInitialData = async () => {
       let serverProfiles: AstroProfile[] = [];
       let serverThreads: AstroThread[] = [];
+      let profilesFromDisk = false;
+      let threadsFromDisk = false;
       let localProfiles: AstroProfile[] = [];
       let localThreads: AstroThread[] = [];
       let loadedConfig: Partial<StudioApiConfig> | null = null;
@@ -447,10 +449,12 @@ export default function App() {
         ]);
         if (pRes.ok) {
           const pData = await pRes.json();
+          if (typeof pData.fromDisk === 'boolean') profilesFromDisk = pData.fromDisk;
           if (Array.isArray(pData.profiles)) serverProfiles = pData.profiles;
         }
         if (tRes.ok) {
           const tData = await tRes.json();
+          if (typeof tData.fromDisk === 'boolean') threadsFromDisk = tData.fromDisk;
           if (Array.isArray(tData.threads)) serverThreads = tData.threads;
         }
         if (cRes.ok) {
@@ -490,18 +494,22 @@ export default function App() {
         }
       }
 
-      const cleanedProfiles = mergeProfileCollections(serverProfiles, localProfiles);
+      const cleanedProfiles = profilesFromDisk
+        ? mergeProfileCollections(serverProfiles, [])
+        : mergeProfileCollections(serverProfiles, localProfiles);
       profilesRef.current = cleanedProfiles;
       setProfiles(cleanedProfiles);
 
-      const mergedThreads = mergeThreadCollections(serverThreads, localThreads);
+      const mergedThreads = threadsFromDisk
+        ? mergeThreadCollections(serverThreads, [])
+        : mergeThreadCollections(serverThreads, localThreads);
       savedThreadsRef.current = mergedThreads;
       setSavedThreads(mergedThreads);
 
-      // Keep server and localStorage synchronized with merged collections
+      // Keep server and localStorage synchronized
       try {
         localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(cleanedProfiles));
-        if (cleanedProfiles.length > serverProfiles.length) {
+        if (!profilesFromDisk && cleanedProfiles.length > serverProfiles.length) {
           void fetch('/api/profiles', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -516,7 +524,7 @@ export default function App() {
         localStorage.setItem(STORAGE_THREADS_KEY, JSON.stringify(mergedThreads));
         const serverSerialized = JSON.stringify(serverThreads);
         const mergedSerialized = JSON.stringify(mergedThreads);
-        if (mergedThreads.length > 0 && serverSerialized !== mergedSerialized) {
+        if (!threadsFromDisk && mergedThreads.length > 0 && serverSerialized !== mergedSerialized) {
           void fetch('/api/threads', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -937,18 +945,119 @@ export default function App() {
     }
   };
 
-  const handleDeleteProfile = (profileId: string) => {
-    const remaining = profilesRef.current.filter((p) => p.id !== profileId);
-    const remainingThreads = savedThreadsRef.current.filter((t) => t.profileId !== profileId);
-    void persistProfiles(remaining);
-    void persistThreads(remainingThreads);
-    setProfileMenuOpen(false);
+  const handlePermanentDelete = async (req: {
+    profileIds?: string[];
+    threadIds?: string[];
+    deleteAll?: boolean;
+    deleteAllThreads?: boolean;
+  }) => {
+    const currentProfiles = profilesRef.current;
+    const currentThreads = savedThreadsRef.current;
 
-    if (activeProfileId === profileId) {
-      const nextProfile = remaining[0] || null;
-      setActiveProfileId(nextProfile?.id || '');
-      resetThreadFlow(nextProfile);
+    const delProfileSet = new Set(
+      req.deleteAll ? currentProfiles.map((p) => p.id) : req.profileIds || []
+    );
+    const delThreadSet = new Set(
+      req.deleteAll || req.deleteAllThreads
+        ? currentThreads.map((t) => t.id)
+        : req.threadIds || []
+    );
+
+    const knownProfileIds = new Set(currentProfiles.map((p) => p.id));
+    const deletedProfiles = currentProfiles.filter((p) => delProfileSet.has(p.id));
+    const remainingProfiles = req.deleteAll
+      ? []
+      : currentProfiles.filter((p) => !delProfileSet.has(p.id));
+
+    const remainingThreads =
+      req.deleteAll || req.deleteAllThreads
+        ? []
+        : currentThreads.filter((t) => {
+            if (delThreadSet.has(t.id)) return false;
+            if (t.profileId && delProfileSet.has(t.profileId)) return false;
+            if (
+              deletedProfiles.some((dp) =>
+                doesThreadBelongToProfile(t, dp, knownProfileIds)
+              )
+            ) {
+              return false;
+            }
+            return true;
+          });
+
+    profilesRef.current = remainingProfiles;
+    setProfiles(remainingProfiles);
+    savedThreadsRef.current = remainingThreads;
+    setSavedThreads(remainingThreads);
+
+    if (editingThreadId && !remainingThreads.some((t) => t.id === editingThreadId)) {
+      setEditingThreadId(null);
+      setEditingThreadTitle('');
     }
+    if (importTargetThreadId && !remainingThreads.some((t) => t.id === importTargetThreadId)) {
+      activeImportBatchThreadRef.current = null;
+      setImportTargetThreadId(null);
+    }
+
+    const activeProfileDeleted = Boolean(activeProfileId && delProfileSet.has(activeProfileId));
+    const nextActiveProfile = activeProfileDeleted
+      ? remainingProfiles[0] || null
+      : remainingProfiles.find((p) => p.id === activeProfileId) || remainingProfiles[0] || null;
+
+    if (req.deleteAll || activeProfileDeleted || remainingProfiles.length === 0) {
+      setActiveProfileId(nextActiveProfile?.id || '');
+      setShowAllProfiles(false);
+      setProfileMenuOpen(false);
+    } else if (remainingProfiles.length <= 1) {
+      setShowAllProfiles(false);
+    }
+
+    const activeThreadMatchesDeletedProfile =
+      Boolean(activeThread.profileId && delProfileSet.has(activeThread.profileId)) ||
+      deletedProfiles.some((dp) =>
+        doesThreadBelongToProfile(activeThread, dp, knownProfileIds)
+      );
+
+    const activeThreadWasDeleted =
+      Boolean(req.deleteAll) ||
+      Boolean(req.deleteAllThreads) ||
+      delThreadSet.has(activeThread.id) ||
+      activeThreadMatchesDeletedProfile;
+
+    try {
+      localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(remainingProfiles));
+      localStorage.setItem(STORAGE_THREADS_KEY, JSON.stringify(remainingThreads));
+      if (!nextActiveProfile) {
+        localStorage.removeItem(STORAGE_ACTIVE_PROFILE_KEY);
+      } else if (activeProfileDeleted) {
+        localStorage.setItem(STORAGE_ACTIVE_PROFILE_KEY, nextActiveProfile.id);
+      }
+      if (activeThreadWasDeleted) {
+        localStorage.removeItem(STORAGE_ACTIVE_THREAD_KEY);
+        localStorage.removeItem(STORAGE_DRAFT_STATE_KEY);
+      }
+    } catch {
+      // ignore localStorage errors
+    }
+
+    if (activeThreadWasDeleted || activeProfileDeleted) {
+      resetThreadFlow(nextActiveProfile);
+    }
+
+    try {
+      await fetch('/api/data/purge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req),
+        keepalive: true,
+      });
+    } catch {
+      // local state and localStorage already purged
+    }
+  };
+
+  const handleDeleteProfile = (profileId: string) => {
+    void handlePermanentDelete({ profileIds: [profileId] });
   };
 
   const handleStartNewThread = () => {
@@ -1001,14 +1110,7 @@ export default function App() {
 
   const handleDeleteThread = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    if (editingThreadId === id) {
-      setEditingThreadId(null);
-      setEditingThreadTitle('');
-    }
-    void persistThreads((prev) => prev.filter((t) => t.id !== id));
-    if (activeThread.id === id) {
-      resetThreadFlow(activeProfile);
-    }
+    void handlePermanentDelete({ threadIds: [id] });
   };
 
   const handleOpenAddReportToThread = (threadId: string) => {
@@ -3271,11 +3373,14 @@ export default function App() {
           mode={modalMode}
           profile={activeProfile || undefined}
           profiles={profiles}
+          threads={savedThreads}
+          activeProfileId={activeProfile?.id}
           apiConfig={apiConfig}
           onClose={() => setModalMode(null)}
           onSave={handleSaveProfileModal}
           onSaveConfigOnly={persistConfig}
           onDelete={handleDeleteProfile}
+          onPermanentDelete={handlePermanentDelete}
         />
       )}
     </div>
